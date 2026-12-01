@@ -225,10 +225,18 @@ def garantir_schema_patrimonio():
         except Exception as e:
             print(f"Verificação de schema patrimônio: {e}")
 
+def garantir_schema_controle_sistema_boot():
+    try:
+        from controle_sistema_routes import garantir_schema_controle_sistema
+        garantir_schema_controle_sistema(app)
+    except Exception as e:
+        print(f"Verificação de schema controle do sistema: {e}")
+
 try:
     garantir_schema_estoque_movimento()
     garantir_schema_academico()
     garantir_schema_patrimonio()
+    garantir_schema_controle_sistema_boot()
 except Exception as e:
     print(f"Aviso ao inicializar schemas: {e}")
 
@@ -275,6 +283,12 @@ def role_required(*roles):
 
 
 @app.before_request
+def verificar_status_sistema_global():
+    from controle_sistema_routes import verificar_status_sistema_middleware
+    return verificar_status_sistema_middleware()
+
+
+@app.before_request
 def restringir_acesso_frentista():
     """
     Garante que perfis exclusivos acessem apenas os seus módulos:
@@ -292,6 +306,7 @@ def restringir_acesso_frentista():
         "static",
         "uploaded_file",
         "renovar_licenca",
+        "controle_sistema.marcar_comunicado_lido",
     }
 
     if role_atual in ("Frentista", "Posto", "COMBUSTIVEL - FRENTISTA"):
@@ -1738,6 +1753,38 @@ def login():
                 flash("Usuário não pertence à secretaria selecionada.", "danger")
                 return redirect(url_for("login"))
 
+            # Verificações do Controle Geral do Sistema (usuário suspenso e modo de manutenção)
+            if user.ativo is False and user.role != "admin":
+                flash(
+                    "Seu acesso está temporariamente suspenso pela administração. Contate o suporte.",
+                    "danger",
+                )
+                return redirect(url_for("login"))
+
+            from controle_sistema_routes import (
+                agora_br,
+                obter_estado_sistema_cached,
+            )
+
+            estado_sistema_login = obter_estado_sistema_cached()
+            if (
+                estado_sistema_login
+                and estado_sistema_login.get("manutencao_efetiva")
+                and user.role != "admin"
+            ):
+                return (
+                    render_template(
+                        "manutencao.html",
+                        titulo=estado_sistema_login.get("manutencao_titulo"),
+                        mensagem=estado_sistema_login.get("manutencao_mensagem"),
+                        previsao_br=estado_sistema_login.get("manutencao_previsao_br", ""),
+                        previsao_iso=estado_sistema_login.get("manutencao_previsao_iso", ""),
+                        tipo_bloqueio="manutencao",
+                        permitir_voltar_painel=False,
+                    ),
+                    503,
+                )
+
             # ==========================================================
             # VERIFICAÇÃO DE AUSÊNCIA: 5 DIAS OU MAIS (ISOLADA)
             # ==========================================================
@@ -1768,6 +1815,20 @@ def login():
             session["secretaria"] = user.secretaria.nome
             session["secretaria_id"] = user.secretaria.id
             session["user_id"] = user.id  # <-- LINHA ADICIONADA E FORMATADA CORRETAMENTE
+            session["versao_sessao"] = (
+                estado_sistema_login.get("versao_sessao", 1)
+                if estado_sistema_login
+                else 1
+            )
+            session["comunicados_vistos_sessao"] = []
+            session["_last_seen_ts"] = datetime.now().timestamp()
+
+            try:
+                user.ultimo_acesso = agora_br()
+                user.ultima_rota = "/login"
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
 
             registrar_log(
                 f"Fez login no sistema pela secretaria '{user.secretaria.nome}'."
@@ -1792,9 +1853,12 @@ def login():
             return redirect(url_for("login"))
 
     # Lógica GET continua a mesma
+    from controle_sistema_routes import obter_estado_sistema_cached
+
+    estado_sistema = obter_estado_sistema_cached()
     secretarias_cadastradas = Secretaria.query.order_by(Secretaria.nome).all()
     secretarias = [s.nome for s in secretarias_cadastradas]
-    return render_template("login.html", secretarias=secretarias)
+    return render_template("login.html", secretarias=secretarias, estado_sistema=estado_sistema)
 
 
 @app.route("/veiculo/<string:placa>/manutencao/add", methods=["POST"])
@@ -4786,86 +4850,8 @@ def exportar_frequencia_individual_excel(cpf):
     registrar_log(f"Gerou relatório Excel de frequência para {servidor.nome}.")
     return response
 
-_cache_config_sistema = {"data": None, "timestamp": 0}
-
-def obter_config_sistema_cached():
-    agora = datetime.now().timestamp()
-    if _cache_config_sistema["data"] is not None and (agora - _cache_config_sistema["timestamp"]) < 15:
-        return _cache_config_sistema["data"]
-    try:
-        config = ConfiguracaoSistema.query.filter_by(chave_unica="GLOBAL").first()
-        if config:
-            dados = {
-                "manutencao_ativa": config.manutencao_ativa,
-                "exibir_alerta": config.exibir_alerta,
-                "mensagem_alerta": config.mensagem_alerta
-            }
-            _cache_config_sistema["data"] = dados
-            _cache_config_sistema["timestamp"] = agora
-            return dados
-    except Exception:
-        pass
-    return None
-
-def invalidar_cache_config_sistema():
-    _cache_config_sistema["data"] = None
-    _cache_config_sistema["timestamp"] = 0
-
-@app.route('/admin/controle-sistema', methods=['GET', 'POST'])
-@login_required
-@role_required('admin')
-def painel_controle_sistema():
-    # Busca a única linha de configuração no banco
-    config = ConfiguracaoSistema.query.filter_by(chave_unica="GLOBAL").first()
-    
-    # Se por algum motivo não existir, cria a linha inicial
-    if not config:
-        config = ConfiguracaoSistema(chave_unica="GLOBAL", mensagem_alerta="Bem-vindo!")
-        db.session.add(config)
-        db.session.commit()
-
-    if request.method == 'POST':
-        # Captura os dados do formulário (os 'names' que ajustamos no HTML)
-        config.manutencao_ativa = 'manutencao' in request.form
-        config.exibir_alerta = 'exibir_alerta' in request.form
-        config.mensagem_alerta = request.form.get('mensagem_alerta')
-        
-        db.session.commit()
-        invalidar_cache_config_sistema()
-        flash("Configurações do sistema atualizadas!", "success")
-        return redirect(url_for('painel_controle_sistema'))
-
-    return render_template('admin_controle.html', config=config)
-
-# MIDDLEWARE PARA BLOQUEIO E POP-UP
-@app.before_request
-def verificar_status_sistema():
-    # 1. Não bloqueia rotas de login, estáticos ou a própria página de controle
-    vias_livres = ['static', 'login', 'logout', 'painel_controle_sistema']
-    if request.endpoint in vias_livres:
-        return
-
-    # 2. Busca a configuração no cache em memória
-    config = obter_config_sistema_cached()
-    if not config:
-        return
-
-    # 3. VERIFICAÇÃO DE MANUTENÇÃO
-    # Se estiver ativa e o usuário NÃO for admin, bloqueia
-    if config.get("manutencao_ativa"):
-        if current_user.is_authenticated and current_user.role != 'admin':
-            return render_template('manutencao.html'), 503
-
-    # 4. VERIFICAÇÃO DE ALERTA POP-UP
-    # Mostra apenas para usuários logados e uma vez por dia
-    if config.get("exibir_alerta") and current_user.is_authenticated:
-        hoje = datetime.now().strftime('%Y-%m-%d')
-        # Cria uma chave única na sessão para este usuário e este dia
-        chave_visto = f"alerta_visto_{current_user.id}_{hoje}"
-        
-        if session.get(chave_visto) is not True:
-            flash(config.get("mensagem_alerta"), "info_popup")
-            session[chave_visto] = True
+# O módulo de Controle Geral do Sistema foi migrado para controle_sistema_routes.py
+# (com middleware global verificar_status_sistema_global e context_processor injetar_contexto_sistema).
 
 
 @app.route("/servidor/<string:cpf>/exportar/pdf")
@@ -5011,6 +4997,7 @@ from helpdesk_routes import helpdesk_bp
 from solicitacao_routes import solicitacao_bp
 from gas_routes import gas_bp
 from auditoria_pnae_routes import auditoria_pnae_bp
+from controle_sistema_routes import controle_sistema_bp, injetar_contexto_sistema
 
 
 
@@ -5035,6 +5022,9 @@ app.register_blueprint(admin_sql_bp)
 app.register_blueprint(helpdesk_bp)
 app.register_blueprint(solicitacao_bp)
 app.register_blueprint(auditoria_pnae_bp)
+app.register_blueprint(controle_sistema_bp)
+
+app.context_processor(injetar_contexto_sistema)
 
 
 # ===================================================================

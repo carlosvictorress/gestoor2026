@@ -35,6 +35,11 @@ class User(db.Model):
         "Nota", backref="autor", lazy=True, cascade="all, delete-orphan"
     )
 
+    # Controle de acesso e monitoramento online (Controle do Sistema)
+    ativo = db.Column(db.Boolean, nullable=True, default=True)
+    ultimo_acesso = db.Column(db.DateTime, nullable=True)
+    ultima_rota = db.Column(db.String(150), nullable=True)
+
     # --- ADICIONE ESTE BLOCO NO FINAL DA CLASSE ---
     __table_args__ = (
         db.UniqueConstraint('email', name='uq_user_email'),
@@ -2380,10 +2385,79 @@ class SolicitacaoVeiculo(db.Model):
 class ConfiguracaoSistema(db.Model):
     __tablename__ = 'configuracao_sistema'
     id = db.Column(db.Integer, primary_key=True)
+    chave_unica = db.Column(db.String(50), default="GLOBAL", unique=True)
+
+    # Modo de manutenção e agendamento
     manutencao_ativa = db.Column(db.Boolean, default=False)
+    manutencao_titulo = db.Column(db.String(160), nullable=True)
+    manutencao_mensagem = db.Column(db.Text, nullable=True)
+    manutencao_previsao_retorno = db.Column(db.DateTime, nullable=True)
+    manutencao_inicio_agendado = db.Column(db.DateTime, nullable=True)
+    manutencao_fim_agendado = db.Column(db.DateTime, nullable=True)
+    bloquear_portal_setor = db.Column(db.Boolean, default=True)
+
+    # Modo somente leitura (congelamento de gravação)
+    modo_somente_leitura = db.Column(db.Boolean, default=False)
+    somente_leitura_mensagem = db.Column(db.Text, nullable=True)
+
+    # Bloqueios granulares (armazenados como JSON string)
+    modulos_bloqueados = db.Column(db.Text, nullable=True)
+    perfis_bloqueados = db.Column(db.Text, nullable=True)
+    secretarias_bloqueadas = db.Column(db.Text, nullable=True)
+
+    # Banner fixo no topo (aviso contínuo não-bloqueante)
+    banner_ativo = db.Column(db.Boolean, default=False)
+    banner_tipo = db.Column(db.String(20), default="warning")
+    banner_mensagem = db.Column(db.Text, nullable=True)
+
+    # Controle de sessão global (incrementar derruba todas as sessões não-admin)
+    versao_sessao = db.Column(db.Integer, default=1)
+
+    # Campos legados mantidos por compatibilidade
     mensagem_alerta = db.Column(db.Text, nullable=True)
     exibir_alerta = db.Column(db.Boolean, default=False)
-    chave_unica = db.Column(db.String(50), default="GLOBAL", unique=True)
+
+    # Auditoria
+    atualizado_por = db.Column(db.String(80), nullable=True)
+    atualizado_em = db.Column(db.DateTime, nullable=True)
+
+
+class ComunicadoSistema(db.Model):
+    __tablename__ = 'comunicado_sistema'
+    id = db.Column(db.Integer, primary_key=True)
+    titulo = db.Column(db.String(180), nullable=False)
+    mensagem = db.Column(db.Text, nullable=False)
+    tipo = db.Column(db.String(20), nullable=False, default='info')  # info, warning, danger, success
+    frequencia = db.Column(db.String(30), nullable=False, default='uma_vez')  # uma_vez, diario, cada_login, ciencia_obrigatoria
+    exigir_ciencia = db.Column(db.Boolean, default=False)
+    publico_roles = db.Column(db.Text, nullable=True)        # JSON list (vazio = todos)
+    publico_secretarias = db.Column(db.Text, nullable=True)  # JSON list de IDs (vazio = todas)
+    link_texto = db.Column(db.String(120), nullable=True)
+    link_url = db.Column(db.String(500), nullable=True)
+    inicio_em = db.Column(db.DateTime, nullable=True)
+    fim_em = db.Column(db.DateTime, nullable=True)
+    ativo = db.Column(db.Boolean, default=True)
+    criado_por = db.Column(db.String(80), nullable=True)
+    criado_em = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    leituras = db.relationship(
+        'ComunicadoLeitura',
+        backref='comunicado',
+        lazy=True,
+        cascade='all, delete-orphan'
+    )
+
+
+class ComunicadoLeitura(db.Model):
+    __tablename__ = 'comunicado_leitura'
+    id = db.Column(db.Integer, primary_key=True)
+    comunicado_id = db.Column(db.Integer, db.ForeignKey('comunicado_sistema.id', ondelete='CASCADE'), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False)
+    lido_em = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    confirmado_ciencia = db.Column(db.Boolean, default=False)
+    ip_address = db.Column(db.String(45), nullable=True)
+
+    usuario = db.relationship('User', foreign_keys=[user_id])
     
 class CaeeEscola(db.Model):
     __tablename__ = 'caee_escolas'

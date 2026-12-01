@@ -1032,7 +1032,7 @@
           <li class="nav-item mt-3 has-submenu" data-submenu-title="Administração" data-submenu-target="#adminCollapse">
             <small class="sidebar-section-label">Configurações Avançadas</small>
             <a
-              class="nav-link dropdown-toggle {% if request.endpoint in ['painel_controle_sistema', 'lista_usuarios', 'ver_logs', 'admin_licenca', 'backup.index'] %}active{% endif %}"
+              class="nav-link dropdown-toggle {% if request.endpoint in ['controle_sistema.painel_controle_sistema', 'lista_usuarios', 'ver_logs', 'admin_licenca', 'backup.index'] %}active{% endif %}"
               data-bs-toggle="collapse"
               href="#adminCollapse"
               data-tooltip="Administração"
@@ -1040,11 +1040,11 @@
               <i class="bi bi-gear-fill"></i>
               <span class="nav-text">Administração</span>
             </a>
-            <div class="collapse {% if request.endpoint in ['painel_controle_sistema', 'lista_usuarios', 'ver_logs', 'admin_licenca', 'backup.index'] %}show{% endif %}" id="adminCollapse">
+            <div class="collapse {% if request.endpoint in ['controle_sistema.painel_controle_sistema', 'lista_usuarios', 'ver_logs', 'admin_licenca', 'backup.index'] %}show{% endif %}" id="adminCollapse">
               <div class="dropdown-menu-custom">
                 <a
-                  class="dropdown-item {% if request.endpoint == 'painel_controle_sistema' %}active-subitem{% endif %}"
-                  href="{{ url_for('painel_controle_sistema') }}"
+                  class="dropdown-item {% if request.endpoint == 'controle_sistema.painel_controle_sistema' %}active-subitem{% endif %}"
+                  href="{{ url_for('controle_sistema.painel_controle_sistema') }}"
                 >
                   <i class="bi bi-shield-lock-fill"></i><span>Controle do Sistema</span>
                 </a>
@@ -1239,7 +1239,98 @@
     </div>
     {% endif %} {% endfor %} {% endif %} {% endwith %}
 
+    {% if session.get('logged_in') and sistema_estado %}
+      {% if session.get('role') == 'admin' and (sistema_estado.manutencao_efetiva or sistema_estado.modo_somente_leitura) %}
+      <div class="px-3 px-md-4 pt-2" style="background: #f8fafc;">
+        <div class="alert {% if sistema_estado.manutencao_efetiva %}alert-danger{% else %}alert-warning{% endif %} border-0 shadow-sm rounded-3 py-2 px-3 mb-0 d-flex flex-wrap align-items-center justify-content-between gap-2 small">
+          <div class="d-flex align-items-center gap-2 fw-semibold">
+            <i class="bi {% if sistema_estado.manutencao_efetiva %}bi-cone-striped{% else %}bi-lock-fill{% endif %} fs-6"></i>
+            <span>
+              {% if sistema_estado.manutencao_efetiva %}
+                MODO DE MANUTENÇÃO ATIVO — Usuários comuns estão bloqueados. Apenas administradores conseguem navegar.
+                {% if sistema_estado.manutencao_previsao_br %} (Previsão: {{ sistema_estado.manutencao_previsao_br }}){% endif %}
+              {% endif %}
+              {% if sistema_estado.manutencao_efetiva and sistema_estado.modo_somente_leitura %} &nbsp;|&nbsp; {% endif %}
+              {% if sistema_estado.modo_somente_leitura %}
+                MODO SOMENTE LEITURA ATIVO — Gravações bloqueadas para não-admins.
+              {% endif %}
+            </span>
+          </div>
+          <div class="d-flex align-items-center gap-2">
+            {% if sistema_estado.manutencao_efetiva %}
+            <form method="POST" action="{{ url_for('controle_sistema.toggle_manutencao_rapido') }}" class="m-0">
+              <input type="hidden" name="ativar" value="0" />
+              <button type="submit" class="btn btn-sm btn-danger fw-bold px-3 rounded-pill">
+                <i class="bi bi-unlock-fill me-1"></i>Desativar Manutenção
+              </button>
+            </form>
+            {% endif %}
+            <a href="{{ url_for('controle_sistema.painel_controle_sistema') }}" class="btn btn-sm btn-outline-dark fw-semibold rounded-pill px-3">
+              <i class="bi bi-sliders me-1"></i>Controle
+            </a>
+          </div>
+        </div>
+      </div>
+      {% endif %}
+
+      {% if sistema_estado.banner_ativo and sistema_estado.banner_mensagem %}
+      {% set b_tipo = sistema_estado.banner_tipo or 'warning' %}
+      <div class="px-3 px-md-4 pt-2" style="background: #f8fafc;">
+        <div class="alert alert-{{ b_tipo }} border-0 shadow-sm rounded-3 py-2 px-3 mb-0 d-flex align-items-center gap-2 small fw-medium">
+          <i class="bi {% if b_tipo == 'danger' %}bi-exclamation-octagon-fill{% elif b_tipo == 'warning' %}bi-exclamation-triangle-fill{% elif b_tipo == 'success' %}bi-check-circle-fill{% else %}bi-megaphone-fill{% endif %} fs-6"></i>
+          <div>{{ sistema_estado.banner_mensagem }}</div>
+        </div>
+      </div>
+      {% endif %}
+
+      {% if session.get('role') != 'admin' and sistema_estado.modo_somente_leitura %}
+      <div class="px-3 px-md-4 pt-2" style="background: #f8fafc;">
+        <div class="alert alert-warning border-0 shadow-sm rounded-3 py-2 px-3 mb-0 d-flex align-items-center gap-2 small fw-semibold">
+          <i class="bi bi-eye-fill fs-6"></i>
+          <div>{{ sistema_estado.somente_leitura_mensagem }}</div>
+        </div>
+      </div>
+      {% endif %}
+    {% endif %}
+
     <main class="page-transition">{% block content %}{% endblock %}</main>
+
+    <!-- Modal Global de Comunicados Pop-up do Controle do Sistema -->
+    <div class="modal fade" id="modalComunicadoSistema" tabindex="-1" aria-hidden="true">
+      <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
+          <div id="comunicadoModalHeader" class="modal-header text-white py-3 border-0" style="background: linear-gradient(135deg, #072657, #1e3a8a);">
+            <h5 class="modal-title fw-bold d-flex align-items-center gap-2 mb-0">
+              <i id="comunicadoModalIcon" class="bi bi-megaphone-fill fs-4"></i>
+              <span id="comunicadoModalTitulo">Comunicado do Sistema</span>
+            </h5>
+            <button type="button" id="comunicadoModalCloseX" class="btn-close btn-close-white" aria-label="Fechar"></button>
+          </div>
+          <div class="modal-body p-4 p-md-5 bg-white">
+            <div class="d-flex align-items-center justify-content-between mb-3">
+              <span id="comunicadoModalBadge" class="badge rounded-pill px-3 py-2 bg-primary-subtle text-primary fw-bold text-uppercase" style="letter-spacing: 0.4px;">
+                Comunicado Oficial
+              </span>
+              <span id="comunicadoModalCounter" class="text-muted small fw-semibold d-none"></span>
+            </div>
+            <div id="comunicadoModalMensagem" class="fs-6 text-dark lh-lg" style="white-space: pre-line;"></div>
+            <div id="comunicadoModalLinkWrap" class="mt-4 d-none">
+              <a id="comunicadoModalLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-outline-primary rounded-pill px-4 fw-semibold">
+                <i class="bi bi-box-arrow-up-right me-2"></i><span id="comunicadoModalLinkTexto">Abrir Link</span>
+              </a>
+            </div>
+          </div>
+          <div class="modal-footer bg-light px-4 py-3 border-top d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <small id="comunicadoModalRodapeNota" class="text-muted">
+              <i class="bi bi-shield-check me-1"></i>Gestor 360º • Mensagem da Administração
+            </small>
+            <button type="button" id="comunicadoModalBtnConfirmar" class="btn btn-primary px-4 py-2 fw-bold rounded-pill shadow-sm">
+              <i class="bi bi-check2-circle me-2"></i><span id="comunicadoModalBtnTexto">Entendido</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <footer class="bg-white border-top py-4 text-center mt-auto">
       <div class="container">
@@ -1496,19 +1587,164 @@
               });
           }
 
-          // --- LÓGICA DE ALERTA POP-UP (MENSAGEM DO DIA) ---
-          // Verifica se existem mensagens flash da categoria 'info_popup' enviadas pelo servidor
-          {% with messages = get_flashed_messages(category_filter=["info_popup"]) %}
-              {% if messages %}
-                  // Exibe a mensagem em um alerta (ou você pode trocar por um Modal do Bootstrap)
-                  const mensagemDoDia = "{{ messages[0] | replace('\n', '\\n') | safe }}";
+          // --- LÓGICA DE COMUNICADOS POP-UP DO CONTROLE DO SISTEMA ---
+          const comunicadosFila = {{ (comunicados_pendentes or []) | tojson }};
+          if (comunicadosFila.length > 0) {
+              const modalEl = document.getElementById('modalComunicadoSistema');
+              if (modalEl) {
+                  let idxAtual = 0;
+                  let modalCtrl = null;
+                  let processandoConfirmacao = false;
 
-                  // Pequeno delay para não conflitar com o carregamento da página
-                  setTimeout(() => {
-                      alert("📢 COMUNICADO IMPORTANTE:\n\n" + mensagemDoDia);
-                  }, 800);
-              {% endif %}
-          {% endwith %}
+                  const headerEl = document.getElementById('comunicadoModalHeader');
+                  const iconEl = document.getElementById('comunicadoModalIcon');
+                  const tituloEl = document.getElementById('comunicadoModalTitulo');
+                  const badgeEl = document.getElementById('comunicadoModalBadge');
+                  const counterEl = document.getElementById('comunicadoModalCounter');
+                  const msgEl = document.getElementById('comunicadoModalMensagem');
+                  const linkWrap = document.getElementById('comunicadoModalLinkWrap');
+                  const linkEl = document.getElementById('comunicadoModalLink');
+                  const linkTxt = document.getElementById('comunicadoModalLinkTexto');
+                  const btnConf = document.getElementById('comunicadoModalBtnConfirmar');
+                  const btnTxt = document.getElementById('comunicadoModalBtnTexto');
+                  const closeX = document.getElementById('comunicadoModalCloseX');
+                  const notaEl = document.getElementById('comunicadoModalRodapeNota');
+
+                  const temas = {
+                      info: {
+                          bg: 'linear-gradient(135deg, #072657, #1d4ed8)',
+                          icon: 'bi-megaphone-fill',
+                          badgeClass: 'bg-primary-subtle text-primary',
+                          badgeLabel: 'Comunicado Informativo',
+                          btnClass: 'btn-primary'
+                      },
+                      warning: {
+                          bg: 'linear-gradient(135deg, #92400e, #d97706)',
+                          icon: 'bi-exclamation-triangle-fill',
+                          badgeClass: 'bg-warning-subtle text-warning-emphasis',
+                          badgeLabel: 'Aviso Importante',
+                          btnClass: 'btn-warning text-dark'
+                      },
+                      danger: {
+                          bg: 'linear-gradient(135deg, #7f1d1d, #dc2626)',
+                          icon: 'bi-exclamation-octagon-fill',
+                          badgeClass: 'bg-danger-subtle text-danger',
+                          badgeLabel: 'Alerta Urgente',
+                          btnClass: 'btn-danger'
+                      },
+                      success: {
+                          bg: 'linear-gradient(135deg, #065f46, #059669)',
+                          icon: 'bi-stars',
+                          badgeClass: 'bg-success-subtle text-success',
+                          badgeLabel: 'Novidade / Atualização',
+                          btnClass: 'btn-success'
+                      }
+                  };
+
+                  let marcadoEste = false;
+
+                  function renderizarComunicado(item) {
+                      marcadoEste = false;
+                      const tema = temas[item.tipo] || temas.info;
+                      headerEl.style.background = tema.bg;
+                      iconEl.className = 'bi ' + tema.icon + ' fs-4';
+                      tituloEl.textContent = item.titulo || 'Comunicado do Sistema';
+                      badgeEl.className = 'badge rounded-pill px-3 py-2 fw-bold text-uppercase ' + tema.badgeClass;
+                      badgeEl.textContent = tema.badgeLabel;
+                      msgEl.textContent = item.mensagem || '';
+
+                      if (comunicadosFila.length > 1) {
+                          counterEl.classList.remove('d-none');
+                          counterEl.textContent = 'Aviso ' + (idxAtual + 1) + ' de ' + comunicadosFila.length;
+                      } else {
+                          counterEl.classList.add('d-none');
+                      }
+
+                      if (item.link_url) {
+                          linkWrap.classList.remove('d-none');
+                          linkEl.href = item.link_url;
+                          linkTxt.textContent = item.link_texto || 'Acessar informações';
+                      } else {
+                          linkWrap.classList.add('d-none');
+                      }
+
+                      btnConf.className = 'btn px-4 py-2 fw-bold rounded-pill shadow-sm ' + tema.btnClass;
+                      if (item.exigir_ciencia) {
+                          btnTxt.textContent = 'Li e estou ciente';
+                          closeX.classList.add('d-none');
+                          notaEl.innerHTML = '<i class="bi bi-shield-lock-fill text-danger me-1"></i>Confirmação de ciência obrigatória e registrada em auditoria.';
+                      } else {
+                          btnTxt.textContent = 'Entendido';
+                          closeX.classList.remove('d-none');
+                          notaEl.innerHTML = '<i class="bi bi-shield-check me-1"></i>Gestor 360º • Mensagem da Administração';
+                      }
+
+                      if (modalCtrl) {
+                          modalCtrl.dispose();
+                      }
+                      modalCtrl = new bootstrap.Modal(modalEl, {
+                          backdrop: item.exigir_ciencia ? 'static' : true,
+                          keyboard: !item.exigir_ciencia
+                      });
+                      modalCtrl.show();
+                  }
+
+                  async function confirmarEAvancar(ciencia) {
+                      if (processandoConfirmacao) return;
+                      processandoConfirmacao = true;
+                      marcadoEste = true;
+                      const atual = comunicadosFila[idxAtual];
+                      btnConf.disabled = true;
+
+                      try {
+                          await fetch('/api/sistema/comunicados/' + atual.id + '/marcar-lido', {
+                              method: 'POST',
+                              headers: {
+                                  'Content-Type': 'application/json',
+                                  'X-Requested-With': 'XMLHttpRequest'
+                              },
+                              body: JSON.stringify({ ciencia: !!ciencia })
+                          });
+                      } catch (err) {
+                          console.warn('Falha ao registrar leitura do comunicado:', err);
+                      }
+
+                      btnConf.disabled = false;
+                      processandoConfirmacao = false;
+
+                      if (idxAtual + 1 < comunicadosFila.length) {
+                          idxAtual += 1;
+                          renderizarComunicado(comunicadosFila[idxAtual]);
+                      } else if (modalCtrl) {
+                          modalCtrl.hide();
+                      }
+                  }
+
+                  btnConf.addEventListener('click', () => {
+                      const atual = comunicadosFila[idxAtual];
+                      confirmarEAvancar(atual && atual.exigir_ciencia);
+                  });
+
+                  closeX.addEventListener('click', () => {
+                      confirmarEAvancar(false);
+                  });
+
+                  modalEl.addEventListener('hidden.bs.modal', () => {
+                      if (!marcadoEste && comunicadosFila[idxAtual] && !comunicadosFila[idxAtual].exigir_ciencia) {
+                          confirmarEAvancar(false);
+                      }
+                  });
+
+                  // Se o modal de ausência estiver aberto, aguarda fechar antes de exibir os comunicados
+                  if (elementoModal) {
+                      elementoModal.addEventListener('hidden.bs.modal', function () {
+                          setTimeout(() => renderizarComunicado(comunicadosFila[0]), 250);
+                      }, { once: true });
+                  } else {
+                      setTimeout(() => renderizarComunicado(comunicadosFila[0]), 350);
+                  }
+              }
+          }
       });
     </script>
 

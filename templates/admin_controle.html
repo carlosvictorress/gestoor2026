@@ -1,46 +1,1065 @@
 {% extends 'base.html' %}
 
+{% block title %}Controle Geral do Sistema | Gestor 360º{% endblock %}
+
 {% block content %}
-<div class="container py-4">
-    <h2 class="fw-bold mb-4"><i class="bi bi-gear-fill me-2"></i>Controle Geral do Sistema</h2>
-    
-    <div class="card shadow border-0">
-        <form method="POST" action="{{ url_for('painel_controle_sistema') }}" class="card-body p-4">
-            
-            <div class="mb-4 p-3 bg-light rounded border shadow-sm">
-                <div class="form-check form-switch">
-                    <input class="form-check-input" type="checkbox" name="manutencao" id="manutencao" 
-                           {% if config.manutencao_ativa %}checked{% endif %}>
-                    <label class="form-check-label fw-bold" for="manutencao">ATIVAR MODO DE MANUTENÇÃO</label>
+<style>
+    .ctrl-hero {
+        background: linear-gradient(135deg, #072657 0%, #0f172a 70%, #1e3a8a 100%);
+        border-radius: 18px;
+        padding: 1.75rem 2rem;
+        color: #fff;
+        box-shadow: 0 12px 28px rgba(7, 38, 87, 0.18);
+        margin-bottom: 1.5rem;
+    }
+    .ctrl-kpi-card {
+        border: 1px solid #e2e8f0;
+        border-radius: 14px;
+        background: #ffffff;
+        box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04);
+        transition: transform 0.18s ease, box-shadow 0.18s ease;
+    }
+    .ctrl-kpi-card:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 8px 20px rgba(15, 23, 42, 0.08);
+    }
+    .ctrl-kpi-icon {
+        width: 48px;
+        height: 48px;
+        border-radius: 12px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.35rem;
+        flex-shrink: 0;
+    }
+    .ctrl-panel {
+        border: 1px solid #e2e8f0;
+        border-radius: 16px;
+        background: #ffffff;
+        box-shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
+    }
+    .ctrl-tabs .nav-link {
+        color: #475569;
+        font-weight: 600;
+        border-radius: 12px;
+        padding: 0.7rem 1.15rem;
+        border: 1px solid transparent;
+        transition: all 0.15s ease;
+    }
+    .ctrl-tabs .nav-link:hover {
+        background: #f1f5f9;
+        color: #0f172a;
+    }
+    .ctrl-tabs .nav-link.active {
+        background: #1e3a8a;
+        color: #ffffff;
+        box-shadow: 0 4px 12px rgba(30, 58, 138, 0.25);
+    }
+    .module-check-card {
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 0.85rem 1rem;
+        background: #f8fafc;
+        transition: all 0.15s ease;
+        cursor: pointer;
+    }
+    .module-check-card:hover {
+        border-color: #94a3b8;
+        background: #ffffff;
+    }
+    .module-check-card.is-blocked {
+        border-color: #fca5a5;
+        background: #fef2f2;
+    }
+    .online-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        display: inline-block;
+        background: #10b981;
+        box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+    }
+    .offline-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        display: inline-block;
+        background: #cbd5e1;
+    }
+    .switch-lg .form-check-input {
+        width: 3.1rem;
+        height: 1.55rem;
+        cursor: pointer;
+    }
+    .danger-zone-card {
+        border: 1px solid #fecaca;
+        background: linear-gradient(180deg, #fff5f5 0%, #ffffff 100%);
+        border-radius: 16px;
+    }
+</style>
+
+{% set modulos_bloq = estado.modulos_bloqueados if estado else [] %}
+{% set perfis_bloq = estado.perfis_bloqueados if estado else [] %}
+{% set secs_bloq = estado.secretarias_bloqueadas if estado else [] %}
+{% set total_bloqueios_granulares = (modulos_bloq|length) + (perfis_bloq|length) + (secs_bloq|length) + (usuarios_suspensos|length) %}
+{% set total_comunicados_ativos = (estado.comunicados_ativos|length) if estado else 0 %}
+
+<div class="container-fluid px-3 px-md-4 py-4">
+    <!-- Hero Header -->
+    <div class="ctrl-hero d-flex flex-column flex-lg-row justify-content-between align-items-lg-center gap-3">
+        <div>
+            <div class="d-flex align-items-center gap-2 mb-1">
+                <span class="badge rounded-pill {% if estado and estado.manutencao_efetiva %}bg-danger{% elif estado and estado.modo_somente_leitura %}bg-warning text-dark{% else %}bg-success{% endif %} px-3 py-2 fw-bold">
+                    {% if estado and estado.manutencao_efetiva %}
+                        <i class="bi bi-cone-striped me-1"></i>EM MANUTENÇÃO
+                    {% elif estado and estado.modo_somente_leitura %}
+                        <i class="bi bi-eye-fill me-1"></i>SOMENTE LEITURA
+                    {% else %}
+                        <i class="bi bi-check-circle-fill me-1"></i>OPERANDO NORMALMENTE
+                    {% endif %}
+                </span>
+                <span class="badge rounded-pill bg-white bg-opacity-10 text-white-50 px-3 py-2">
+                    Sessão Global v{{ config.versao_sessao or 1 }}
+                </span>
+            </div>
+            <h2 class="fw-bold mb-1 d-flex align-items-center gap-2">
+                <i class="bi bi-shield-lock-fill text-warning"></i>
+                Controle Geral do Sistema
+            </h2>
+            <p class="mb-0 text-white-50 small">
+                Gerencie manutenção, bloqueios temporários, modo somente leitura, alertas pop-up com confirmação de ciência e usuários online (Horário de Brasília).
+            </p>
+        </div>
+
+        <div class="d-flex flex-wrap gap-2">
+            <form method="POST" action="{{ url_for('controle_sistema.toggle_manutencao_rapido') }}" class="m-0">
+                {% if estado and estado.manutencao_efetiva %}
+                    <input type="hidden" name="ativar" value="0">
+                    <button type="submit" class="btn btn-success fw-bold px-4 py-2 rounded-pill shadow-sm">
+                        <i class="bi bi-unlock-fill me-2"></i>Liberar Sistema Agora
+                    </button>
+                {% else %}
+                    <input type="hidden" name="ativar" value="1">
+                    <button type="submit" class="btn btn-danger fw-bold px-4 py-2 rounded-pill shadow-sm"
+                            onclick="return confirm('Ativar o Modo de Manutenção imediatamente? Apenas administradores conseguirão navegar no sistema.');">
+                        <i class="bi bi-cone-striped me-2"></i>Ativar Manutenção Rápida
+                    </button>
+                {% endif %}
+            </form>
+        </div>
+    </div>
+
+    <!-- Cards KPI -->
+    <div class="row g-3 mb-4">
+        <div class="col-12 col-sm-6 col-xl-3">
+            <div class="ctrl-kpi-card p-3 h-100 d-flex align-items-center gap-3">
+                <div class="ctrl-kpi-icon {% if estado and estado.manutencao_efetiva %}bg-danger-subtle text-danger{% else %}bg-success-subtle text-success{% endif %}">
+                    <i class="bi {% if estado and estado.manutencao_efetiva %}bi-cone-striped{% else %}bi-activity{% endif %}"></i>
                 </div>
-                <small class="text-muted d-block mt-1">
-                    Ao ativar, apenas administradores poderão navegar no sistema. Usuários comuns verão uma tela de aviso.
-                </small>
+                <div>
+                    <div class="text-muted small fw-semibold text-uppercase" style="font-size: 0.72rem;">Status do Sistema</div>
+                    <div class="fw-bold fs-6 text-dark">
+                        {% if estado and estado.manutencao_efetiva %}
+                            Manutenção Ativa
+                        {% elif estado and estado.modo_somente_leitura %}
+                            Somente Leitura
+                        {% else %}
+                            Online e Liberado
+                        {% endif %}
+                    </div>
+                    <small class="text-muted">
+                        {% if config.atualizado_em %}
+                            Atualizado em {{ config.atualizado_em.strftime('%d/%m %H:%M') }}
+                        {% else %}
+                            Sem alterações recentes
+                        {% endif %}
+                    </small>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-sm-6 col-xl-3">
+            <div class="ctrl-kpi-card p-3 h-100 d-flex align-items-center gap-3">
+                <div class="ctrl-kpi-icon bg-primary-subtle text-primary">
+                    <i class="bi bi-people-fill"></i>
+                </div>
+                <div>
+                    <div class="text-muted small fw-semibold text-uppercase" style="font-size: 0.72rem;">Online Agora (10 min)</div>
+                    <div class="fw-bold fs-4 text-dark lh-1 my-1">{{ usuarios_online|length }}</div>
+                    <small class="text-muted">de {{ usuarios|length }} usuário(s) cadastrado(s)</small>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-sm-6 col-xl-3">
+            <div class="ctrl-kpi-card p-3 h-100 d-flex align-items-center gap-3">
+                <div class="ctrl-kpi-icon bg-warning-subtle text-warning-emphasis">
+                    <i class="bi bi-megaphone-fill"></i>
+                </div>
+                <div>
+                    <div class="text-muted small fw-semibold text-uppercase" style="font-size: 0.72rem;">Pop-ups Ativos</div>
+                    <div class="fw-bold fs-4 text-dark lh-1 my-1">{{ total_comunicados_ativos }}</div>
+                    <small class="text-muted">Banner fixo: {{ 'Ligado' if (estado and estado.banner_ativo) else 'Desligado' }}</small>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-sm-6 col-xl-3">
+            <div class="ctrl-kpi-card p-3 h-100 d-flex align-items-center gap-3">
+                <div class="ctrl-kpi-icon bg-danger-subtle text-danger">
+                    <i class="bi bi-slash-circle-fill"></i>
+                </div>
+                <div>
+                    <div class="text-muted small fw-semibold text-uppercase" style="font-size: 0.72rem;">Bloqueios Parciais</div>
+                    <div class="fw-bold fs-4 text-dark lh-1 my-1">{{ total_bloqueios_granulares }}</div>
+                    <small class="text-muted">{{ modulos_bloq|length }} mód. • {{ perfis_bloq|length }} perf. • {{ usuarios_suspensos|length }} susp.</small>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Navegação por Abas -->
+    <ul class="nav nav-pills ctrl-tabs gap-2 mb-4" id="controleTabs" role="tablist">
+        <li class="nav-item" role="presentation">
+            <button class="nav-link {% if aba_ativa == 'manutencao' %}active{% endif %}" data-bs-toggle="pill" data-bs-target="#tabManutencao" type="button" role="tab">
+                <i class="bi bi-tools me-2"></i>Manutenção & Operação
+            </button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link {% if aba_ativa == 'bloqueios' %}active{% endif %}" data-bs-toggle="pill" data-bs-target="#tabBloqueios" type="button" role="tab">
+                <i class="bi bi-grid-1x2-fill me-2"></i>Bloqueio por Módulo / Público
+                {% if (modulos_bloq|length) + (perfis_bloq|length) + (secs_bloq|length) > 0 %}
+                    <span class="badge bg-danger ms-1">{{ (modulos_bloq|length) + (perfis_bloq|length) + (secs_bloq|length) }}</span>
+                {% endif %}
+            </button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link {% if aba_ativa == 'alertas' %}active{% endif %}" data-bs-toggle="pill" data-bs-target="#tabAlertas" type="button" role="tab">
+                <i class="bi bi-bell-fill me-2"></i>Alertas Pop-up & Banner Fixo
+                {% if total_comunicados_ativos > 0 %}
+                    <span class="badge bg-warning text-dark ms-1">{{ total_comunicados_ativos }}</span>
+                {% endif %}
+            </button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link {% if aba_ativa == 'usuarios' %}active{% endif %}" data-bs-toggle="pill" data-bs-target="#tabUsuarios" type="button" role="tab">
+                <i class="bi bi-person-lines-fill me-2"></i>Usuários Online & Auditoria
+                <span class="badge bg-success ms-1">{{ usuarios_online|length }}</span>
+            </button>
+        </li>
+    </ul>
+
+    <div class="tab-content">
+        <!-- =============================================================== -->
+        <!-- ABA 1: MANUTENÇÃO, SOMENTE LEITURA E EMERGÊNCIA                 -->
+        <!-- =============================================================== -->
+        <div class="tab-pane fade {% if aba_ativa == 'manutencao' %}show active{% endif %}" id="tabManutencao" role="tabpanel">
+            <div class="row g-4">
+                <div class="col-12 col-xl-8">
+                    <div class="ctrl-panel p-4">
+                        <form method="POST" action="{{ url_for('controle_sistema.painel_controle_sistema') }}">
+                            <input type="hidden" name="secao" value="manutencao">
+
+                            <!-- Bloco Modo de Manutenção -->
+                            <div class="p-3 p-md-4 rounded-4 border {% if config.manutencao_ativa %}border-danger bg-danger-subtle bg-opacity-25{% else %}bg-light{% endif %} mb-4">
+                                <div class="d-flex justify-content-between align-items-start gap-3">
+                                    <div>
+                                        <h5 class="fw-bold mb-1 text-dark">
+                                            <i class="bi bi-cone-striped text-danger me-2"></i>Modo de Manutenção Global
+                                        </h5>
+                                        <p class="text-muted small mb-0">
+                                            Ao ativar, apenas contas <strong>Administrador</strong> conseguem navegar e fazer login. Todos os demais usuários verão a tela de manutenção personalizada.
+                                        </p>
+                                    </div>
+                                    <div class="form-check form-switch switch-lg m-0">
+                                        <input class="form-check-input" type="checkbox" name="manutencao_ativa" id="manutencao_ativa" {% if config.manutencao_ativa %}checked{% endif %}>
+                                    </div>
+                                </div>
+
+                                <hr class="my-3">
+
+                                <div class="row g-3">
+                                    <div class="col-12 col-md-7">
+                                        <label class="form-label small fw-bold text-secondary text-uppercase">Título da Tela de Manutenção</label>
+                                        <input type="text" name="manutencao_titulo" class="form-control"
+                                               value="{{ config.manutencao_titulo or 'Estamos em Manutenção' }}"
+                                               placeholder="Ex: Sistema em Manutenção Programada">
+                                    </div>
+                                    <div class="col-12 col-md-5">
+                                        <label class="form-label small fw-bold text-secondary text-uppercase">Previsão de Retorno (Opcional)</label>
+                                        <input type="datetime-local" name="manutencao_previsao_retorno" class="form-control"
+                                               value="{{ format_datetime_local(config.manutencao_previsao_retorno) }}">
+                                        <small class="text-muted">Exibe contagem regressiva ao vivo para o usuário.</small>
+                                    </div>
+                                    <div class="col-12">
+                                        <label class="form-label small fw-bold text-secondary text-uppercase">Mensagem Exibida na Tela de Manutenção</label>
+                                        <textarea name="manutencao_mensagem" class="form-control" rows="3"
+                                                  placeholder="Descreva o motivo da manutenção ou orientações aos servidores...">{{ config.manutencao_mensagem or '' }}</textarea>
+                                    </div>
+                                    <div class="col-12 col-md-6">
+                                        <label class="form-label small fw-bold text-secondary text-uppercase">
+                                            <i class="bi bi-calendar-event me-1"></i>Agendar Início Automático (Brasília)
+                                        </label>
+                                        <input type="datetime-local" name="manutencao_inicio_agendado" class="form-control"
+                                               value="{{ format_datetime_local(config.manutencao_inicio_agendado) }}">
+                                    </div>
+                                    <div class="col-12 col-md-6">
+                                        <label class="form-label small fw-bold text-secondary text-uppercase">
+                                            <i class="bi bi-calendar-check me-1"></i>Agendar Fim Automático (Brasília)
+                                        </label>
+                                        <input type="datetime-local" name="manutencao_fim_agendado" class="form-control"
+                                               value="{{ format_datetime_local(config.manutencao_fim_agendado) }}">
+                                    </div>
+                                    <div class="col-12">
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="checkbox" name="bloquear_portal_setor" id="bloquear_portal_setor"
+                                                   {% if config.bloquear_portal_setor is none or config.bloquear_portal_setor %}checked{% endif %}>
+                                            <label class="form-check-label small fw-semibold text-dark" for="bloquear_portal_setor">
+                                                Bloquear também o portal externo de Solicitação de Veículos por Setor durante a manutenção
+                                            </label>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Bloco Modo Somente Leitura -->
+                            <div class="p-3 p-md-4 rounded-4 border {% if config.modo_somente_leitura %}border-warning bg-warning-subtle bg-opacity-25{% else %}bg-white{% endif %} mb-4">
+                                <div class="d-flex justify-content-between align-items-start gap-3">
+                                    <div>
+                                        <h5 class="fw-bold mb-1 text-dark">
+                                            <i class="bi bi-eye-fill text-warning me-2"></i>Modo Somente Leitura (Congelamento de Dados)
+                                        </h5>
+                                        <p class="text-muted small mb-0">
+                                            Ideal para fechamento mensal, folha ou auditoria: usuários comuns continuam consultando telas e emitindo relatórios, mas <strong>cadastros, edições e exclusões ficam bloqueados</strong>.
+                                        </p>
+                                    </div>
+                                    <div class="form-check form-switch switch-lg m-0">
+                                        <input class="form-check-input" type="checkbox" name="modo_somente_leitura" id="modo_somente_leitura" {% if config.modo_somente_leitura %}checked{% endif %}>
+                                    </div>
+                                </div>
+                                <div class="mt-3">
+                                    <label class="form-label small fw-bold text-secondary text-uppercase">Aviso exibido quando tentarem salvar/editar</label>
+                                    <input type="text" name="somente_leitura_mensagem" class="form-control"
+                                           value="{{ config.somente_leitura_mensagem or '' }}"
+                                           placeholder="Ex: Sistema em Modo Somente Leitura para fechamento contábil. Alterações pausadas temporariamente.">
+                                </div>
+                            </div>
+
+                            <div class="d-flex justify-content-end">
+                                <button type="submit" class="btn btn-primary px-5 py-2 rounded-pill fw-bold shadow-sm">
+                                    <i class="bi bi-check-circle-fill me-2"></i>Salvar Configurações de Operação
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+
+                <!-- Coluna Lateral: Ações de Emergência -->
+                <div class="col-12 col-xl-4">
+                    <div class="danger-zone-card p-4 mb-4">
+                        <h5 class="fw-bold text-danger mb-2">
+                            <i class="bi bi-lightning-charge-fill me-1"></i>Ações de Emergência
+                        </h5>
+                        <p class="text-muted small mb-3">
+                            Use quando precisar encerrar imediatamente todas as sessões abertas no sistema (por exemplo, antes de uma manutenção crítica ou ajuste de permissões).
+                        </p>
+                        <form method="POST" action="{{ url_for('controle_sistema.forcar_logout_global') }}"
+                              onsubmit="return confirm('Desconectar TODOS os usuários não-administradores agora? Eles precisarão fazer login novamente.');">
+                            <button type="submit" class="btn btn-outline-danger w-100 fw-bold rounded-pill py-2">
+                                <i class="bi bi-power me-2"></i>Desconectar Todos os Usuários Agora
+                            </button>
+                        </form>
+                        <div class="mt-3 pt-3 border-top border-danger-subtle small text-muted">
+                            <i class="bi bi-info-circle me-1"></i>
+                            Versão atual da sessão global: <strong>v{{ config.versao_sessao or 1 }}</strong>. Sua própria sessão de administrador permanece conectada.
+                        </div>
+                    </div>
+
+                    <div class="ctrl-panel p-4">
+                        <h6 class="fw-bold text-dark mb-2">
+                            <i class="bi bi-cloud-check-fill text-primary me-1"></i>Ambiente Railway + Supabase
+                        </h6>
+                        <ul class="small text-muted ps-3 mb-0 lh-lg">
+                            <li>Mudanças sincronizam automaticamente entre todos os 4 workers em até <strong>3 segundos</strong>.</li>
+                            <li>Agendamentos e previsões usam o <strong>Horário de Brasília (UTC-3)</strong>.</li>
+                            <li>Administradores nunca ficam bloqueados e veem uma faixa de lembrete no topo enquanto a manutenção estiver ligada.</li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- =============================================================== -->
+        <!-- ABA 2: BLOQUEIO GRANULAR (MÓDULOS / PERFIS / SECRETARIAS)       -->
+        <!-- =============================================================== -->
+        <div class="tab-pane fade {% if aba_ativa == 'bloqueios' %}show active{% endif %}" id="tabBloqueios" role="tabpanel">
+            <div class="ctrl-panel p-4">
+                <form method="POST" action="{{ url_for('controle_sistema.painel_controle_sistema') }}">
+                    <input type="hidden" name="secao" value="bloqueios">
+
+                    <div class="mb-4">
+                        <h5 class="fw-bold text-dark mb-1">
+                            <i class="bi bi-grid-1x2-fill text-primary me-2"></i>Bloquear Módulos Específicos
+                        </h5>
+                        <p class="text-muted small mb-3">
+                            Marque apenas os módulos que deseja pausar temporariamente. Os demais módulos continuam funcionando normalmente para os usuários.
+                        </p>
+                        <div class="row g-2">
+                            {% for mod in modulos_sistema %}
+                            {% set checked = mod.key in modulos_bloq %}
+                            <div class="col-12 col-sm-6 col-lg-4 col-xl-3">
+                                <label class="module-check-card d-flex align-items-center justify-content-between gap-2 w-100 {% if checked %}is-blocked{% endif %}">
+                                    <span class="d-flex align-items-center gap-2 small fw-semibold text-dark">
+                                        <i class="bi {{ mod.icone }} {% if checked %}text-danger{% else %}text-primary{% endif %} fs-6"></i>
+                                        {{ mod.nome }}
+                                    </span>
+                                    <input class="form-check-input m-0" type="checkbox" name="modulos_bloqueados" value="{{ mod.key }}"
+                                           {% if checked %}checked{% endif %}
+                                           onchange="this.closest('.module-check-card').classList.toggle('is-blocked', this.checked)">
+                                </label>
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </div>
+
+                    <hr class="my-4">
+
+                    <div class="row g-4">
+                        <div class="col-12 col-lg-6">
+                            <h5 class="fw-bold text-dark mb-1">
+                                <i class="bi bi-person-badge-fill text-warning me-2"></i>Bloquear Perfis de Acesso
+                            </h5>
+                            <p class="text-muted small mb-3">
+                                Restringe temporariamente o sistema para perfis selecionados (o perfil <strong>Admin</strong> nunca é bloqueado).
+                            </p>
+                            <div class="row g-2">
+                                {% for role_val, role_label in perfis_bloqueaveis %}
+                                {% set checked = role_val in perfis_bloq %}
+                                <div class="col-12 col-sm-6">
+                                    <label class="module-check-card d-flex align-items-center justify-content-between gap-2 w-100 {% if checked %}is-blocked{% endif %}">
+                                        <span class="small fw-semibold text-dark">{{ role_label }}</span>
+                                        <input class="form-check-input m-0" type="checkbox" name="perfis_bloqueados" value="{{ role_val }}"
+                                               {% if checked %}checked{% endif %}
+                                               onchange="this.closest('.module-check-card').classList.toggle('is-blocked', this.checked)">
+                                    </label>
+                                </div>
+                                {% endfor %}
+                            </div>
+                        </div>
+
+                        <div class="col-12 col-lg-6">
+                            <h5 class="fw-bold text-dark mb-1">
+                                <i class="bi bi-building-lock text-danger me-2"></i>Bloquear Secretarias / Órgãos
+                            </h5>
+                            <p class="text-muted small mb-3">
+                                Pausa o acesso apenas para usuários vinculados às secretarias marcadas abaixo.
+                            </p>
+                            <div class="row g-2">
+                                {% for sec in secretarias %}
+                                {% set checked = sec.id in secs_bloq %}
+                                <div class="col-12 col-sm-6">
+                                    <label class="module-check-card d-flex align-items-center justify-content-between gap-2 w-100 {% if checked %}is-blocked{% endif %}">
+                                        <span class="small fw-semibold text-dark text-truncate" title="{{ sec.nome }}">{{ sec.nome }}</span>
+                                        <input class="form-check-input m-0" type="checkbox" name="secretarias_bloqueadas" value="{{ sec.id }}"
+                                               {% if checked %}checked{% endif %}
+                                               onchange="this.closest('.module-check-card').classList.toggle('is-blocked', this.checked)">
+                                    </label>
+                                </div>
+                                {% else %}
+                                <div class="col-12 text-muted small">Nenhuma secretaria cadastrada.</div>
+                                {% endfor %}
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="d-flex justify-content-between align-items-center mt-4 pt-3 border-top">
+                        <button type="button" class="btn btn-outline-secondary rounded-pill px-4 btn-sm fw-semibold" onclick="limparTodosBloqueios()">
+                            <i class="bi bi-eraser me-1"></i>Desmarcar Todos
+                        </button>
+                        <button type="submit" class="btn btn-primary rounded-pill px-5 py-2 fw-bold shadow-sm">
+                            <i class="bi bi-check-circle-fill me-2"></i>Aplicar Bloqueios Granulares
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- =============================================================== -->
+        <!-- ABA 3: ALERTAS POP-UP (COMUNICADOS) & BANNER FIXO NO TOPO       -->
+        <!-- =============================================================== -->
+        <div class="tab-pane fade {% if aba_ativa == 'alertas' %}show active{% endif %}" id="tabAlertas" role="tabpanel">
+            <!-- Banner Fixo no Topo -->
+            <div class="ctrl-panel p-4 mb-4">
+                <form method="POST" action="{{ url_for('controle_sistema.painel_controle_sistema') }}">
+                    <input type="hidden" name="secao" value="banner">
+                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                        <div>
+                            <h5 class="fw-bold text-dark mb-0">
+                                <i class="bi bi-layout-text-window-reverse text-primary me-2"></i>Banner Fixo no Topo (Aviso Contínuo)
+                            </h5>
+                            <small class="text-muted">Ideal para avisos prévios sem travar a tela (ex.: "Manutenção programada hoje às 18h — salve seu trabalho").</small>
+                        </div>
+                        <div class="form-check form-switch switch-lg m-0">
+                            <input class="form-check-input" type="checkbox" name="banner_ativo" id="banner_ativo" {% if config.banner_ativo %}checked{% endif %}>
+                        </div>
+                    </div>
+                    <div class="row g-3 align-items-end">
+                        <div class="col-12 col-md-3">
+                            <label class="form-label small fw-bold text-secondary text-uppercase">Cor / Estilo</label>
+                            <select name="banner_tipo" class="form-select">
+                                <option value="info" {% if config.banner_tipo == 'info' %}selected{% endif %}>Informativo (Azul)</option>
+                                <option value="warning" {% if not config.banner_tipo or config.banner_tipo == 'warning' %}selected{% endif %}>Atenção (Amarelo)</option>
+                                <option value="danger" {% if config.banner_tipo == 'danger' %}selected{% endif %}>Urgente (Vermelho)</option>
+                                <option value="success" {% if config.banner_tipo == 'success' %}selected{% endif %}>Novidade (Verde)</option>
+                            </select>
+                        </div>
+                        <div class="col-12 col-md-7">
+                            <label class="form-label small fw-bold text-secondary text-uppercase">Texto do Banner</label>
+                            <input type="text" name="banner_mensagem" class="form-control"
+                                   value="{{ config.banner_mensagem or '' }}"
+                                   placeholder="Ex: Atenção! Manutenção programada hoje às 18h00. Salve seus lançamentos antes desse horário.">
+                        </div>
+                        <div class="col-12 col-md-2 d-grid">
+                            <button type="submit" class="btn btn-primary fw-bold rounded-pill">
+                                <i class="bi bi-save me-1"></i>Salvar Banner
+                            </button>
+                        </div>
+                    </div>
+                </form>
             </div>
 
-            <div class="mb-4 p-3 bg-white rounded border shadow-sm">
-                <div class="form-check form-switch mb-3">
-                    <input class="form-check-input" type="checkbox" name="exibir_alerta" id="exibir_alerta" 
-                           {% if config.exibir_alerta %}checked{% endif %}>
-                    <label class="form-check-label fw-bold" for="exibir_alerta">EXIBIR ALERTA POP-UP</label>
-                </div>
-                
-                <label class="form-label small text-uppercase fw-bold text-secondary">Mensagem Personalizada</label>
-                <textarea name="mensagem_alerta" class="form-control" rows="4" 
-                          placeholder="Ex: Bem-vindo ao sistema! Não esqueça de atualizar os dados.">{{ config.mensagem_alerta or '' }}</textarea>
-                
-                <small class="text-muted d-block mt-2">
-                    <i class="bi bi-info-circle me-1"></i>
-                    A mensagem aparecerá apenas uma vez por dia no primeiro acesso de cada usuário.
-                </small>
-            </div>
+            <!-- Central de Alertas Pop-up -->
+            <div class="row g-4">
+                <div class="col-12 col-xl-5">
+                    <div class="ctrl-panel p-4">
+                        <div class="d-flex justify-content-between align-items-center mb-3">
+                            <h5 class="fw-bold text-dark mb-0" id="formComunicadoHeading">
+                                <i class="bi bi-plus-circle-fill text-primary me-2"></i>Novo Alerta Pop-up
+                            </h5>
+                            <button type="button" id="btnCancelarEdicao" class="btn btn-sm btn-outline-secondary rounded-pill d-none" onclick="resetarFormComunicado()">
+                                Cancelar edição
+                            </button>
+                        </div>
 
-            <div class="d-grid gap-2 d-md-flex justify-content-md-start">
-                <button type="submit" class="btn btn-primary px-5 rounded-pill shadow-sm">
-                    <i class="bi bi-check-circle me-2"></i>Salvar Configurações
-                </button>
+                        <form method="POST" action="{{ url_for('controle_sistema.salvar_comunicado') }}" id="formComunicado">
+                            <input type="hidden" name="comunicado_id" id="com_id" value="">
+
+                            <div class="mb-3">
+                                <label class="form-label small fw-bold text-secondary text-uppercase">Título do Pop-up *</label>
+                                <input type="text" name="titulo" id="com_titulo" class="form-control" required
+                                       placeholder="Ex: Prazo para fechamento da frequência">
+                            </div>
+
+                            <div class="mb-3">
+                                <label class="form-label small fw-bold text-secondary text-uppercase">Mensagem *</label>
+                                <textarea name="mensagem" id="com_mensagem" class="form-control" rows="4" required
+                                          placeholder="Digite o comunicado que aparecerá em destaque para os usuários..."></textarea>
+                            </div>
+
+                            <div class="row g-2 mb-3">
+                                <div class="col-12 col-sm-6">
+                                    <label class="form-label small fw-bold text-secondary text-uppercase">Tipo / Cor</label>
+                                    <select name="tipo" id="com_tipo" class="form-select">
+                                        <option value="info">Informativo (Azul)</option>
+                                        <option value="warning">Atenção (Amarelo)</option>
+                                        <option value="danger">Urgente (Vermelho)</option>
+                                        <option value="success">Novidade (Verde)</option>
+                                    </select>
+                                </div>
+                                <div class="col-12 col-sm-6">
+                                    <label class="form-label small fw-bold text-secondary text-uppercase">Frequência de Exibição</label>
+                                    <select name="frequencia" id="com_frequencia" class="form-select">
+                                        <option value="uma_vez">Uma única vez por usuário</option>
+                                        <option value="diario">Uma vez por dia</option>
+                                        <option value="cada_login">A cada novo login</option>
+                                        <option value="ciencia_obrigatoria">Obrigatório até confirmar ciência</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div class="row g-2 mb-3">
+                                <div class="col-12 col-sm-6">
+                                    <label class="form-label small fw-bold text-secondary text-uppercase">Exibir a partir de</label>
+                                    <input type="datetime-local" name="inicio_em" id="com_inicio" class="form-control form-control-sm">
+                                </div>
+                                <div class="col-12 col-sm-6">
+                                    <label class="form-label small fw-bold text-secondary text-uppercase">Expirar em</label>
+                                    <input type="datetime-local" name="fim_em" id="com_fim" class="form-control form-control-sm">
+                                </div>
+                            </div>
+
+                            <div class="row g-2 mb-3">
+                                <div class="col-12 col-sm-5">
+                                    <label class="form-label small fw-bold text-secondary text-uppercase">Texto do Botão Link (Opcional)</label>
+                                    <input type="text" name="link_texto" id="com_link_texto" class="form-control form-control-sm" placeholder="Ex: Ver Portaria">
+                                </div>
+                                <div class="col-12 col-sm-7">
+                                    <label class="form-label small fw-bold text-secondary text-uppercase">URL do Link (Opcional)</label>
+                                    <input type="url" name="link_url" id="com_link_url" class="form-control form-control-sm" placeholder="https://...">
+                                </div>
+                            </div>
+
+                            <div class="row g-2 mb-3">
+                                <div class="col-12 col-sm-6">
+                                    <label class="form-label small fw-bold text-secondary text-uppercase">Público: Perfis (vazio = todos)</label>
+                                    <select name="publico_roles" id="com_roles" class="form-select form-select-sm" multiple size="4">
+                                        <option value="admin">Super Admin</option>
+                                        {% for role_val, role_label in perfis_bloqueaveis %}
+                                        <option value="{{ role_val }}">{{ role_label }}</option>
+                                        {% endfor %}
+                                    </select>
+                                    <small class="text-muted" style="font-size: 0.72rem;">Segure Ctrl para selecionar vários.</small>
+                                </div>
+                                <div class="col-12 col-sm-6">
+                                    <label class="form-label small fw-bold text-secondary text-uppercase">Público: Secretarias (vazio = todas)</label>
+                                    <select name="publico_secretarias" id="com_secretarias" class="form-select form-select-sm" multiple size="4">
+                                        {% for sec in secretarias %}
+                                        <option value="{{ sec.id }}">{{ sec.nome }}</option>
+                                        {% endfor %}
+                                    </select>
+                                    <small class="text-muted" style="font-size: 0.72rem;">Deixe sem seleção para atingir todas.</small>
+                                </div>
+                            </div>
+
+                            <div class="d-flex flex-wrap gap-3 mb-3 p-2 bg-light rounded-3 border">
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" name="ativo" id="com_ativo" checked>
+                                    <label class="form-check-label small fw-bold" for="com_ativo">Publicar ativo</label>
+                                </div>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" name="exigir_ciencia" id="com_ciencia">
+                                    <label class="form-check-label small fw-bold" for="com_ciencia">Exigir botão "Li e estou ciente"</label>
+                                </div>
+                                <div class="form-check d-none" id="wrapResetarLeituras">
+                                    <input class="form-check-input" type="checkbox" name="resetar_leituras" id="com_resetar">
+                                    <label class="form-check-label small fw-bold text-danger" for="com_resetar">Reexibir para quem já leu</label>
+                                </div>
+                            </div>
+
+                            <div class="d-flex flex-wrap gap-2">
+                                <button type="button" class="btn btn-outline-primary rounded-pill px-3 fw-semibold" onclick="previewComunicado()">
+                                    <i class="bi bi-eye me-1"></i>Pré-visualizar
+                                </button>
+                                <button type="submit" class="btn btn-primary rounded-pill px-4 fw-bold flex-grow-1 shadow-sm">
+                                    <i class="bi bi-send-fill me-2"></i><span id="btnSalvarComTexto">Publicar Alerta Pop-up</span>
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+
+                <!-- Lista de Comunicados Cadastrados -->
+                <div class="col-12 col-xl-7">
+                    <div class="ctrl-panel p-4">
+                        <h5 class="fw-bold text-dark mb-3">
+                            <i class="bi bi-collection-fill text-primary me-2"></i>Comunicados Pop-up Cadastrados ({{ comunicados|length }})
+                        </h5>
+
+                        {% if comunicados %}
+                        <div class="d-flex flex-column gap-3">
+                            {% for com in comunicados %}
+                            {% set roles_com = parse_json_list(com.publico_roles) %}
+                            {% set secs_com = parse_json_list(com.publico_secretarias) %}
+                            {% set qtd_lidos = leituras_counts.get(com.id, 0) %}
+                            <div class="p-3 rounded-4 border {% if com.ativo %}border-primary-subtle bg-white{% else %}bg-light opacity-75{% endif %}">
+                                <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+                                    <div>
+                                        <span class="badge rounded-pill {% if com.tipo == 'danger' %}bg-danger{% elif com.tipo == 'warning' %}bg-warning text-dark{% elif com.tipo == 'success' %}bg-success{% else %}bg-primary{% endif %} me-1">
+                                            {{ com.tipo|upper }}
+                                        </span>
+                                        <span class="badge rounded-pill {% if com.ativo %}bg-success-subtle text-success{% else %}bg-secondary-subtle text-secondary{% endif %} me-1">
+                                            {{ 'ATIVO' if com.ativo else 'PAUSADO' }}
+                                        </span>
+                                        {% if com.exigir_ciencia or com.frequencia == 'ciencia_obrigatoria' %}
+                                        <span class="badge rounded-pill bg-dark text-white">
+                                            <i class="bi bi-shield-check me-1"></i>Ciência Obrigatória
+                                        </span>
+                                        {% endif %}
+                                        <h6 class="fw-bold text-dark mt-2 mb-1">{{ com.titulo }}</h6>
+                                    </div>
+
+                                    <div class="d-flex flex-wrap gap-1">
+                                        <button type="button" class="btn btn-sm btn-outline-info rounded-pill fw-semibold"
+                                                onclick="abrirModalLeituras({{ com.id }})">
+                                            <i class="bi bi-eye-fill me-1"></i>{{ qtd_lidos }} leitura(s)
+                                        </button>
+                                        <button type="button" class="btn btn-sm btn-outline-primary rounded-pill"
+                                                title="Editar"
+                                                onclick='editarComunicado({{ {
+                                                    "id": com.id,
+                                                    "titulo": com.titulo,
+                                                    "mensagem": com.mensagem,
+                                                    "tipo": com.tipo,
+                                                    "frequencia": com.frequencia,
+                                                    "exigir_ciencia": com.exigir_ciencia,
+                                                    "ativo": com.ativo,
+                                                    "link_texto": com.link_texto or "",
+                                                    "link_url": com.link_url or "",
+                                                    "inicio_em": format_datetime_local(com.inicio_em),
+                                                    "fim_em": format_datetime_local(com.fim_em),
+                                                    "publico_roles": roles_com,
+                                                    "publico_secretarias": secs_com
+                                                } | tojson }})'>
+                                            <i class="bi bi-pencil-fill"></i>
+                                        </button>
+                                        <form method="POST" action="{{ url_for('controle_sistema.toggle_comunicado', comunicado_id=com.id) }}" class="m-0">
+                                            <button type="submit" class="btn btn-sm {% if com.ativo %}btn-outline-warning{% else %}btn-outline-success{% endif %} rounded-pill"
+                                                    title="{{ 'Pausar' if com.ativo else 'Ativar' }}">
+                                                <i class="bi {% if com.ativo %}bi-pause-fill{% else %}bi-play-fill{% endif %}"></i>
+                                            </button>
+                                        </form>
+                                        <form method="POST" action="{{ url_for('controle_sistema.excluir_comunicado', comunicado_id=com.id) }}" class="m-0"
+                                              onsubmit="return confirm('Excluir este comunicado permanentemente?');">
+                                            <button type="submit" class="btn btn-sm btn-outline-danger rounded-pill" title="Excluir">
+                                                <i class="bi bi-trash-fill"></i>
+                                            </button>
+                                        </form>
+                                    </div>
+                                </div>
+
+                                <p class="small text-secondary mb-2" style="white-space: pre-line;">{{ com.mensagem }}</p>
+
+                                <div class="d-flex flex-wrap gap-3 text-muted" style="font-size: 0.76rem;">
+                                    <span><i class="bi bi-repeat me-1"></i>
+                                        {% if com.frequencia == 'diario' %}1x por dia
+                                        {% elif com.frequencia == 'cada_login' %}A cada login
+                                        {% elif com.frequencia == 'ciencia_obrigatoria' %}Até confirmar ciência
+                                        {% else %}1x por usuário{% endif %}
+                                    </span>
+                                    <span><i class="bi bi-people me-1"></i>
+                                        Público: {{ (roles_com|join(', ')) if roles_com else 'Todos os perfis' }}
+                                        {% if secs_com %} • {{ secs_com|length }} secretaria(s){% endif %}
+                                    </span>
+                                    {% if com.inicio_em or com.fim_em %}
+                                    <span><i class="bi bi-calendar-range me-1"></i>
+                                        {{ com.inicio_em.strftime('%d/%m %H:%M') if com.inicio_em else 'Imediato' }}
+                                        até
+                                        {{ com.fim_em.strftime('%d/%m %H:%M') if com.fim_em else 'Sem prazo' }}
+                                    </span>
+                                    {% endif %}
+                                </div>
+                            </div>
+                            {% endfor %}
+                        </div>
+                        {% else %}
+                        <div class="text-center py-5 text-muted">
+                            <i class="bi bi-megaphone display-5 d-block mb-2 opacity-50"></i>
+                            Nenhum comunicado pop-up cadastrado ainda. Crie o primeiro ao lado!
+                        </div>
+                        {% endif %}
+                    </div>
+                </div>
             </div>
-        </form>
+        </div>
+
+        <!-- =============================================================== -->
+        <!-- ABA 4: USUÁRIOS ONLINE, SUSPENSÃO RÁPIDA & AUDITORIA            -->
+        <!-- =============================================================== -->
+        <div class="tab-pane fade {% if aba_ativa == 'usuarios' %}show active{% endif %}" id="tabUsuarios" role="tabpanel">
+            <div class="row g-4">
+                <div class="col-12 col-xl-8">
+                    <div class="ctrl-panel p-4">
+                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                            <div>
+                                <h5 class="fw-bold text-dark mb-0">
+                                    <i class="bi bi-broadcast text-success me-2"></i>Usuários Online & Controle Individual de Acesso
+                                </h5>
+                                <small class="text-muted">Veja quem está usando o sistema agora (últimos 10 min) e suspenda/reative acessos individualmente com 1 clique.</small>
+                            </div>
+                            <input type="text" id="filtroUsuariosOnline" class="form-control form-control-sm" style="max-width: 240px;" placeholder="Filtrar usuário ou perfil...">
+                        </div>
+
+                        <div class="table-responsive">
+                            <table class="table table-hover align-middle small mb-0" id="tabelaControleUsuarios">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>Status</th>
+                                        <th>Usuário</th>
+                                        <th>Perfil / Secretaria</th>
+                                        <th>Última Atividade</th>
+                                        <th class="text-end">Acesso</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {% for u in usuarios %}
+                                    {% set esta_online = u.ultimo_acesso and u.ultimo_acesso >= limite_online %}
+                                    {% set esta_suspenso = (u.ativo is sameas false) %}
+                                    <tr data-busca="{{ (u.username ~ ' ' ~ (u.role or '') ~ ' ' ~ (u.secretaria.nome if u.secretaria else ''))|lower }}">
+                                        <td>
+                                            {% if esta_suspenso %}
+                                                <span class="badge bg-danger-subtle text-danger rounded-pill">Suspenso</span>
+                                            {% elif esta_online %}
+                                                <span class="d-inline-flex align-items-center gap-1 fw-bold text-success">
+                                                    <span class="online-dot"></span> Online
+                                                </span>
+                                            {% else %}
+                                                <span class="d-inline-flex align-items-center gap-1 text-muted">
+                                                    <span class="offline-dot"></span> Offline
+                                                </span>
+                                            {% endif %}
+                                        </td>
+                                        <td>
+                                            <div class="fw-bold text-dark">{{ u.username }}</div>
+                                            <div class="text-muted" style="font-size: 0.72rem;">{{ u.email or 'Sem e-mail' }}</div>
+                                        </td>
+                                        <td>
+                                            <span class="badge bg-light text-dark border">{{ u.role }}</span>
+                                            <div class="text-muted" style="font-size: 0.72rem;">{{ u.secretaria.nome if u.secretaria else '-' }}</div>
+                                        </td>
+                                        <td>
+                                            {% if u.ultimo_acesso %}
+                                                <div class="fw-semibold text-dark">{{ u.ultimo_acesso.strftime('%d/%m/%Y %H:%M') }}</div>
+                                                <div class="text-muted text-truncate" style="max-width: 180px; font-size: 0.72rem;">{{ u.ultima_rota or '/' }}</div>
+                                            {% else %}
+                                                <span class="text-muted">Sem registro</span>
+                                            {% endif %}
+                                        </td>
+                                        <td class="text-end">
+                                            {% if u.role == 'admin' %}
+                                                <span class="badge bg-warning-subtle text-warning-emphasis rounded-pill px-3">Protegido</span>
+                                            {% else %}
+                                                <form method="POST" action="{{ url_for('controle_sistema.toggle_bloqueio_usuario', user_id=u.id) }}" class="m-0">
+                                                    {% if esta_suspenso %}
+                                                        <button type="submit" class="btn btn-sm btn-success rounded-pill px-3 fw-semibold">
+                                                            <i class="bi bi-unlock-fill me-1"></i>Reativar
+                                                        </button>
+                                                    {% else %}
+                                                        <button type="submit" class="btn btn-sm btn-outline-danger rounded-pill px-3 fw-semibold"
+                                                                onclick="return confirm('Suspender temporariamente o usuário {{ u.username }}?');">
+                                                            <i class="bi bi-slash-circle me-1"></i>Suspender
+                                                        </button>
+                                                    {% endif %}
+                                                </form>
+                                            {% endif %}
+                                        </td>
+                                    </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Histórico de Auditoria do Controle do Sistema -->
+                <div class="col-12 col-xl-4">
+                    <div class="ctrl-panel p-4">
+                        <h5 class="fw-bold text-dark mb-3">
+                            <i class="bi bi-journal-check text-primary me-2"></i>Últimas Ações de Controle
+                        </h5>
+                        {% if logs_controle %}
+                        <div class="list-group list-group-flush">
+                            {% for log in logs_controle %}
+                            <div class="list-group-item px-0 py-2 border-light">
+                                <div class="d-flex justify-content-between small">
+                                    <strong class="text-dark">{{ log.username }}</strong>
+                                    <span class="text-muted">{{ log.timestamp.strftime('%d/%m %H:%M') if log.timestamp else '' }}</span>
+                                </div>
+                                <div class="small text-secondary mt-1">{{ log.action }}</div>
+                            </div>
+                            {% endfor %}
+                        </div>
+                        {% else %}
+                        <p class="text-muted small mb-0">Nenhuma ação registrada recentemente.</p>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
     </div>
 </div>
+
+<!-- Modal: Pré-visualização de Comunicado (isolado do modal global) -->
+<div class="modal fade" id="modalPreviewComunicado" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
+            <div id="prevComHeader" class="modal-header text-white py-3 border-0" style="background: linear-gradient(135deg, #072657, #1d4ed8);">
+                <h5 class="modal-title fw-bold d-flex align-items-center gap-2 mb-0">
+                    <i id="prevComIcon" class="bi bi-megaphone-fill fs-4"></i>
+                    <span id="prevComTitulo">Pré-visualização</span>
+                </h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Fechar"></button>
+            </div>
+            <div class="modal-body p-4 p-md-5 bg-white">
+                <div class="mb-3">
+                    <span id="prevComBadge" class="badge rounded-pill px-3 py-2 fw-bold text-uppercase bg-primary-subtle text-primary">Prévia</span>
+                </div>
+                <div id="prevComMensagem" class="fs-6 text-dark lh-lg" style="white-space: pre-line;"></div>
+                <div id="prevComLinkWrap" class="mt-4 d-none">
+                    <a id="prevComLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-outline-primary rounded-pill px-4 fw-semibold">
+                        <i class="bi bi-box-arrow-up-right me-2"></i><span id="prevComLinkTexto">Abrir Link</span>
+                    </a>
+                </div>
+            </div>
+            <div class="modal-footer bg-light px-4 py-3 border-top d-flex justify-content-between align-items-center">
+                <small class="text-muted"><i class="bi bi-eye me-1"></i>Modo pré-visualização (nenhuma leitura registrada)</small>
+                <button type="button" id="prevComBtn" class="btn btn-primary px-4 py-2 fw-bold rounded-pill shadow-sm" data-bs-dismiss="modal">
+                    <i class="bi bi-check2-circle me-2"></i><span id="prevComBtnTexto">Entendido</span>
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal: Relatório de Leituras / Ciência do Comunicado -->
+<div class="modal fade" id="modalRelatorioLeituras" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg modal-dialog-scrollable">
+        <div class="modal-content border-0 shadow-lg rounded-4">
+            <div class="modal-header bg-dark text-white">
+                <h5 class="modal-title fw-bold">
+                    <i class="bi bi-clipboard2-check-fill text-warning me-2"></i>
+                    <span id="leiturasModalTitulo">Leituras e Confirmações</span>
+                </h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body p-4" id="leiturasModalCorpo">
+                <div class="text-center py-4 text-muted">Carregando registros...</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    function limparTodosBloqueios() {
+        document.querySelectorAll('#tabBloqueios input[type="checkbox"]').forEach(cb => {
+            cb.checked = false;
+            const card = cb.closest('.module-check-card');
+            if (card) card.classList.remove('is-blocked');
+        });
+    }
+
+    function editarComunicado(com) {
+        document.getElementById('com_id').value = com.id;
+        document.getElementById('com_titulo').value = com.titulo || '';
+        document.getElementById('com_mensagem').value = com.mensagem || '';
+        document.getElementById('com_tipo').value = com.tipo || 'info';
+        document.getElementById('com_frequencia').value = com.frequencia || 'uma_vez';
+        document.getElementById('com_inicio').value = com.inicio_em || '';
+        document.getElementById('com_fim').value = com.fim_em || '';
+        document.getElementById('com_link_texto').value = com.link_texto || '';
+        document.getElementById('com_link_url').value = com.link_url || '';
+        document.getElementById('com_ativo').checked = !!com.ativo;
+        document.getElementById('com_ciencia').checked = !!com.exigir_ciencia;
+        document.getElementById('com_resetar').checked = false;
+
+        const rolesSet = new Set(com.publico_roles || []);
+        Array.from(document.getElementById('com_roles').options).forEach(opt => {
+            opt.selected = rolesSet.has(opt.value);
+        });
+
+        const secsSet = new Set((com.publico_secretarias || []).map(String));
+        Array.from(document.getElementById('com_secretarias').options).forEach(opt => {
+            opt.selected = secsSet.has(String(opt.value));
+        });
+
+        document.getElementById('formComunicadoHeading').innerHTML =
+            '<i class="bi bi-pencil-square text-warning me-2"></i>Editando Comunicado #' + com.id;
+        document.getElementById('btnSalvarComTexto').textContent = 'Salvar Alterações';
+        document.getElementById('btnCancelarEdicao').classList.remove('d-none');
+        document.getElementById('wrapResetarLeituras').classList.remove('d-none');
+        document.getElementById('formComunicado').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    function resetarFormComunicado() {
+        document.getElementById('formComunicado').reset();
+        document.getElementById('com_id').value = '';
+        document.getElementById('com_ativo').checked = true;
+        document.getElementById('formComunicadoHeading').innerHTML =
+            '<i class="bi bi-plus-circle-fill text-primary me-2"></i>Novo Alerta Pop-up';
+        document.getElementById('btnSalvarComTexto').textContent = 'Publicar Alerta Pop-up';
+        document.getElementById('btnCancelarEdicao').classList.add('d-none');
+        document.getElementById('wrapResetarLeituras').classList.add('d-none');
+    }
+
+    function previewComunicado() {
+        const titulo = document.getElementById('com_titulo').value.trim() || 'Pré-visualização do Comunicado';
+        const mensagem = document.getElementById('com_mensagem').value.trim() || 'Digite uma mensagem para pré-visualizar como ela aparecerá aos usuários.';
+        const tipo = document.getElementById('com_tipo').value || 'info';
+        const exigirCiencia = document.getElementById('com_ciencia').checked || document.getElementById('com_frequencia').value === 'ciencia_obrigatoria';
+        const linkTexto = document.getElementById('com_link_texto').value.trim();
+        const linkUrl = document.getElementById('com_link_url').value.trim();
+
+        const temas = {
+            info: { bg: 'linear-gradient(135deg, #072657, #1d4ed8)', icon: 'bi-megaphone-fill', badgeClass: 'bg-primary-subtle text-primary', badgeLabel: 'Prévia • Informativo', btnClass: 'btn-primary' },
+            warning: { bg: 'linear-gradient(135deg, #92400e, #d97706)', icon: 'bi-exclamation-triangle-fill', badgeClass: 'bg-warning-subtle text-warning-emphasis', badgeLabel: 'Prévia • Aviso Importante', btnClass: 'btn-warning text-dark' },
+            danger: { bg: 'linear-gradient(135deg, #7f1d1d, #dc2626)', icon: 'bi-exclamation-octagon-fill', badgeClass: 'bg-danger-subtle text-danger', badgeLabel: 'Prévia • Alerta Urgente', btnClass: 'btn-danger' },
+            success: { bg: 'linear-gradient(135deg, #065f46, #059669)', icon: 'bi-stars', badgeClass: 'bg-success-subtle text-success', badgeLabel: 'Prévia • Novidade', btnClass: 'btn-success' }
+        };
+        const t = temas[tipo] || temas.info;
+
+        const modalEl = document.getElementById('modalPreviewComunicado');
+        if (!modalEl) return;
+
+        document.getElementById('prevComHeader').style.background = t.bg;
+        document.getElementById('prevComIcon').className = 'bi ' + t.icon + ' fs-4';
+        document.getElementById('prevComTitulo').textContent = titulo;
+        const badge = document.getElementById('prevComBadge');
+        badge.className = 'badge rounded-pill px-3 py-2 fw-bold text-uppercase ' + t.badgeClass;
+        badge.textContent = t.badgeLabel;
+        document.getElementById('prevComMensagem').textContent = mensagem;
+
+        const linkWrap = document.getElementById('prevComLinkWrap');
+        if (linkUrl) {
+            linkWrap.classList.remove('d-none');
+            document.getElementById('prevComLink').href = linkUrl;
+            document.getElementById('prevComLinkTexto').textContent = linkTexto || 'Abrir Link';
+        } else {
+            linkWrap.classList.add('d-none');
+        }
+
+        const btnConf = document.getElementById('prevComBtn');
+        btnConf.className = 'btn px-4 py-2 fw-bold rounded-pill shadow-sm ' + t.btnClass;
+        document.getElementById('prevComBtnTexto').textContent = exigirCiencia ? 'Li e estou ciente' : 'Entendido';
+
+        bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    }
+
+    function escHtml(str) {
+        return String(str || '').replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
+    }
+
+    async function abrirModalLeituras(comId) {
+        const modalEl = document.getElementById('modalRelatorioLeituras');
+        const corpo = document.getElementById('leiturasModalCorpo');
+        const titulo = document.getElementById('leiturasModalTitulo');
+        corpo.innerHTML = '<div class="text-center py-4 text-muted">Carregando registros...</div>';
+        bootstrap.Modal.getOrCreateInstance(modalEl).show();
+
+        try {
+            const resp = await fetch('/admin/controle-sistema/comunicados/' + comId + '/leituras');
+            const data = await resp.json();
+            titulo.textContent = 'Leituras: ' + (data.titulo || '') + ' (' + (data.total || 0) + ')';
+
+            if (!data.leituras || data.leituras.length === 0) {
+                corpo.innerHTML = '<div class="text-center py-4 text-muted">Nenhum usuário visualizou este comunicado ainda.</div>';
+                return;
+            }
+
+            let html = '<div class="table-responsive"><table class="table table-sm table-hover align-middle mb-0"><thead class="table-light"><tr><th>Usuário</th><th>Perfil</th><th>Secretaria</th><th>Data/Hora</th><th>Ciência</th><th>IP</th></tr></thead><tbody>';
+            data.leituras.forEach(item => {
+                const badge = item.confirmado_ciencia
+                    ? '<span class="badge bg-success-subtle text-success">Confirmada</span>'
+                    : '<span class="badge bg-secondary-subtle text-secondary">Visualizado</span>';
+                html += '<tr><td class="fw-bold">' + escHtml(item.username) + '</td><td>' + escHtml(item.role) + '</td><td>' + escHtml(item.secretaria) + '</td><td>' + escHtml(item.lido_em) + '</td><td>' + badge + '</td><td class="text-muted">' + escHtml(item.ip_address) + '</td></tr>';
+            });
+            html += '</tbody></table></div>';
+            corpo.innerHTML = html;
+        } catch (err) {
+            corpo.innerHTML = '<div class="alert alert-danger mb-0">Erro ao carregar relatório de leituras.</div>';
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+        const filtro = document.getElementById('filtroUsuariosOnline');
+        if (filtro) {
+            filtro.addEventListener('input', function () {
+                const q = this.value.trim().toLowerCase();
+                document.querySelectorAll('#tabelaControleUsuarios tbody tr').forEach(tr => {
+                    const txt = tr.getAttribute('data-busca') || '';
+                    tr.style.display = (!q || txt.includes(q)) ? '' : 'none';
+                });
+            });
+        }
+    });
+</script>
 {% endblock %}

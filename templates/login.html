@@ -60,6 +60,20 @@
             <p class="text-blue-100 mt-1">Acesso Governamental Integrado</p>
         </div>
         <div class="p-8">
+            {% if estado_sistema and estado_sistema.manutencao_efetiva %}
+            <div class="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900">
+                <div class="font-bold text-sm flex items-center gap-2">
+                    <span>⚠️</span>
+                    <span>{{ estado_sistema.manutencao_titulo or 'Sistema em Manutenção' }}</span>
+                </div>
+                <p class="text-xs mt-1 leading-relaxed">
+                    Acesso temporariamente restrito a administradores.
+                    {% if estado_sistema.manutencao_previsao_br %}
+                        <strong>Previsão de retorno: {{ estado_sistema.manutencao_previsao_br }}.</strong>
+                    {% endif %}
+                </p>
+            </div>
+            {% endif %}
             <label class="block text-sm font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-3">Selecione o Departamento</label>
             <select id="secretaria-select" class="w-full rounded-xl border-gray-200 dark:border-gray-700 bg-white dark:bg-slate-800 p-4 text-lg focus:ring-4 focus:ring-blue-500/20 transition-soft outline-none">
                 <option value="" disabled selected>Escolha uma secretaria...</option>
@@ -94,6 +108,18 @@
                 <h1 class="text-3xl font-black text-slate-900 dark:text-white tracking-tight">Bem-vindo</h1>
                 <p class="text-slate-500 mt-2">Você está acessando: <span id="secretaria-display" class="font-bold text-blue-600 underline decoration-blue-200 decoration-4 underline-offset-4"></span></p>
             </div>
+
+            {% if estado_sistema and estado_sistema.manutencao_efetiva %}
+            <div class="mb-6 rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900 text-sm">
+                <div class="font-bold">⚠️ {{ estado_sistema.manutencao_titulo or 'Sistema em Manutenção' }}</div>
+                <p class="text-xs mt-1">
+                    Neste momento apenas contas com perfil <strong>Administrador</strong> podem acessar o painel.
+                    {% if estado_sistema.manutencao_previsao_br %}
+                        Previsão de retorno: <strong>{{ estado_sistema.manutencao_previsao_br }}</strong>.
+                    {% endif %}
+                </p>
+            </div>
+            {% endif %}
 
             {% with messages = get_flashed_messages(with_categories=true) %}
                {% if messages %}

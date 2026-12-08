@@ -4,12 +4,12 @@ import io
 import json
 import uuid
 import calendar
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, timedelta, timezone
 from functools import wraps
 
 # 2. Bibliotecas de Terceiros (Flask/SQLAlchemy/ReportLab)
 from flask import Blueprint, render_template, request, redirect, url_for, flash, session, current_app, make_response, jsonify
-from sqlalchemy import or_, func, extract
+from sqlalchemy import or_, func, extract, case
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT, TA_RIGHT
@@ -36,6 +36,86 @@ from utils import (
 )
 merenda_bp = Blueprint('merenda', __name__, url_prefix='/merenda')
 
+MOTIVOS_ESTORNO_MERENDA = [
+    "Sobra de estoque / Férias escolares",
+    "Redução de frequência de alunos",
+    "Excesso no envio / Ajuste de guia",
+    "Remanejamento para redistribuição",
+    "Proximidade de vencimento (reaproveitamento)",
+    "Alteração de cardápio",
+    "Outro motivo"
+]
+
+def _agora_br():
+    """Retorna datetime naive no fuso horário de Brasília (UTC-3), seguro para Railway (UTC) + Supabase."""
+    return datetime.now(timezone(timedelta(hours=-3))).replace(tzinfo=None)
+
+def _filtro_produto_merenda_regular():
+    """Filtro estrito para isolar Merenda Escolar regular da Agricultura Familiar."""
+    return or_(ProdutoMerenda.categoria != 'Agricultura Familiar', ProdutoMerenda.categoria.is_(None))
+
+def _obter_produto_para_atualizacao(produto_id):
+    """Obtém produto com row-level lock no PostgreSQL (Supabase) para evitar corrida entre workers do Gunicorn."""
+    if db.engine.dialect.name == 'postgresql':
+        return ProdutoMerenda.query.filter_by(id=produto_id).with_for_update().first()
+    return ProdutoMerenda.query.get(produto_id)
+
+def _calcular_saldos_enviados_escola(escola_id):
+    """
+    Retorna dict {produto_id: {'enviado': float, 'estornado': float, 'saldo_disponivel': float}}
+    considerando saídas ('Saída Escola', 'Saída') menos estornos ('Estorno Escola') para a escola,
+    exclusivamente para produtos da merenda escolar regular (sem Agricultura Familiar).
+    """
+    if not escola_id:
+        return {}
+
+    enviado_expr = func.coalesce(
+        func.sum(
+            case(
+                (EstoqueMovimento.tipo.in_(['Saída Escola', 'Saída']), EstoqueMovimento.quantidade),
+                else_=0.0
+            )
+        ),
+        0.0
+    )
+    estornado_expr = func.coalesce(
+        func.sum(
+            case(
+                (EstoqueMovimento.tipo == 'Estorno Escola', EstoqueMovimento.quantidade),
+                else_=0.0
+            )
+        ),
+        0.0
+    )
+
+    rows = (
+        db.session.query(
+            EstoqueMovimento.produto_id,
+            enviado_expr.label('total_enviado'),
+            estornado_expr.label('total_estornado')
+        )
+        .join(ProdutoMerenda, EstoqueMovimento.produto_id == ProdutoMerenda.id)
+        .outerjoin(SolicitacaoMerenda, EstoqueMovimento.solicitacao_id == SolicitacaoMerenda.id)
+        .filter(
+            _filtro_produto_merenda_regular(),
+            or_(EstoqueMovimento.escola_id == escola_id, SolicitacaoMerenda.escola_id == escola_id),
+            EstoqueMovimento.tipo.in_(['Saída Escola', 'Saída', 'Estorno Escola'])
+        )
+        .group_by(EstoqueMovimento.produto_id)
+        .all()
+    )
+
+    saldos = {}
+    for row in rows:
+        env = float(row.total_enviado or 0.0)
+        est = float(row.total_estornado or 0.0)
+        saldos[row.produto_id] = {
+            'enviado': round(env, 4),
+            'estornado': round(est, 4),
+            'saldo_disponivel': round(max(0.0, env - est), 4)
+        }
+    return saldos
+
 # --- ROTAS PRINCIPAIS A SEREM DESENVOLVIDAS ---
 
 # Rota principal do módulo
@@ -52,7 +132,7 @@ def dashboard():
     solicitacoes_pendentes = SolicitacaoMerenda.query.filter_by(status='Pendente').count()
     
     # --- LÓGICA DE ALERTA DE VALIDADE (30 DIAS) ---
-    hoje = date.today()
+    hoje = _agora_br().date()
     data_limite_alerta = hoje + timedelta(days=30) 
 
     alertas_validade = db.session.query(
@@ -63,8 +143,8 @@ def dashboard():
         EstoqueMovimento.quantidade
     ).join(ProdutoMerenda)\
      .filter(
-        or_(ProdutoMerenda.categoria != 'Agricultura Familiar', ProdutoMerenda.categoria.is_(None)),
-        EstoqueMovimento.tipo == 'Entrada',
+        _filtro_produto_merenda_regular(),
+        EstoqueMovimento.tipo.in_(['Entrada', 'Estorno Escola']),
         EstoqueMovimento.data_validade.isnot(None),
         EstoqueMovimento.data_validade <= data_limite_alerta,
         EstoqueMovimento.data_validade >= hoje,
@@ -73,43 +153,56 @@ def dashboard():
 
     # --- ESTOQUE BAIXO ---
     produtos_estoque_baixo = ProdutoMerenda.query.filter(
-        or_(ProdutoMerenda.categoria != 'Agricultura Familiar', ProdutoMerenda.categoria.is_(None)),
+        _filtro_produto_merenda_regular(),
         ProdutoMerenda.estoque_atual <= ProdutoMerenda.estoque_minimo, 
         ProdutoMerenda.estoque_atual > 0
     ).order_by(ProdutoMerenda.estoque_atual.asc()).all()
 
     produtos_disponiveis = ProdutoMerenda.query.filter(
-        or_(ProdutoMerenda.categoria != 'Agricultura Familiar', ProdutoMerenda.categoria.is_(None))
+        _filtro_produto_merenda_regular()
     ).order_by(ProdutoMerenda.nome.asc()).all()
 
     pedidos_empresa = PedidoEmpresa.query.order_by(PedidoEmpresa.data_pedido.desc()).limit(10).all()
 
-    # --- NOVO: CÁLCULO REAL DOS GRÁFICOS DO DASHBOARD ---
+    # --- CÁLCULO REAL DOS GRÁFICOS DO DASHBOARD (LÍQUIDO: SAÍDAS - ESTORNOS) ---
+    qtd_liquida_expr = func.sum(
+        case(
+            (EstoqueMovimento.tipo == 'Estorno Escola', -EstoqueMovimento.quantidade),
+            else_=EstoqueMovimento.quantidade
+        )
+    )
+
     top_escolas = db.session.query(
         Escola.nome,
-        func.sum(EstoqueMovimento.quantidade).label('total')
+        qtd_liquida_expr.label('total')
     ).join(EstoqueMovimento, EstoqueMovimento.escola_id == Escola.id)\
-     .filter(EstoqueMovimento.tipo == 'Saída Escola')\
+     .join(ProdutoMerenda, EstoqueMovimento.produto_id == ProdutoMerenda.id)\
+     .filter(
+        _filtro_produto_merenda_regular(),
+        EstoqueMovimento.tipo.in_(['Saída Escola', 'Estorno Escola'])
+     )\
      .group_by(Escola.id, Escola.nome)\
-     .order_by(func.sum(EstoqueMovimento.quantidade).desc())\
+     .having(qtd_liquida_expr > 0)\
+     .order_by(qtd_liquida_expr.desc())\
      .limit(5).all()
 
     escolas_labels = [e.nome[:25] for e in top_escolas] if top_escolas else ["Sem registros"]
-    escolas_data = [float(e.total or 0) for e in top_escolas] if top_escolas else [0]
+    escolas_data = [round(float(e.total or 0), 2) for e in top_escolas] if top_escolas else [0]
 
     top_produtos = db.session.query(
         ProdutoMerenda.nome,
-        func.sum(EstoqueMovimento.quantidade).label('total')
+        qtd_liquida_expr.label('total')
     ).join(EstoqueMovimento, EstoqueMovimento.produto_id == ProdutoMerenda.id)\
      .filter(
-        or_(ProdutoMerenda.categoria != 'Agricultura Familiar', ProdutoMerenda.categoria.is_(None)),
-        EstoqueMovimento.tipo == 'Saída Escola'
+        _filtro_produto_merenda_regular(),
+        EstoqueMovimento.tipo.in_(['Saída Escola', 'Estorno Escola'])
      ).group_by(ProdutoMerenda.id, ProdutoMerenda.nome)\
-     .order_by(func.sum(EstoqueMovimento.quantidade).desc())\
+     .having(qtd_liquida_expr > 0)\
+     .order_by(qtd_liquida_expr.desc())\
      .limit(5).all()
 
     produtos_labels = [p.nome[:20] for p in top_produtos] if top_produtos else ["Sem baixas"]
-    produtos_data = [float(p.total or 0) for p in top_produtos] if top_produtos else [0]
+    produtos_data = [round(float(p.total or 0), 2) for p in top_produtos] if top_produtos else [0]
 
     return render_template('merenda/dashboard.html',
                            total_escolas_ativas=total_escolas_ativas,
@@ -548,6 +641,8 @@ def obter_extrato_movimentos_query(escola_id=None, produto_id=None, tipo=None, d
                 EstoqueMovimento.lote.ilike(search),
                 EstoqueMovimento.usuario_responsavel.ilike(search),
                 EstoqueMovimento.observacao.ilike(search),
+                EstoqueMovimento.motivo_estorno.ilike(search),
+                EstoqueMovimento.responsavel_escola.ilike(search),
                 Escola.nome.ilike(search),
                 EstoqueMovimento.codigo_grupo.ilike(search)
             )
@@ -562,7 +657,7 @@ def obter_extrato_movimentos_query(escola_id=None, produto_id=None, tipo=None, d
 def gerenciar_estoque():
     # REGRA CRÍTICA: Filtrar estritamente apenas produtos de Merenda (excluindo Agricultura Familiar)
     produtos = ProdutoMerenda.query.filter(
-        or_(ProdutoMerenda.categoria != 'Agricultura Familiar', ProdutoMerenda.categoria.is_(None))
+        _filtro_produto_merenda_regular()
     ).order_by(ProdutoMerenda.nome).all()
 
     escolas = Escola.query.order_by(Escola.nome).all()
@@ -595,13 +690,13 @@ def gerenciar_estoque():
 
     pagination = query_historico.paginate(page=page, per_page=per_page, error_out=False)
 
-    from datetime import datetime
-    data_hoje = datetime.now().strftime('%Y-%m-%d')
+    data_hoje = _agora_br().strftime('%Y-%m-%d')
 
     return render_template(
         'merenda/estoque_gerenciar.html',
         produtos=produtos,
         escolas=escolas,
+        motivos_estorno=MOTIVOS_ESTORNO_MERENDA,
         total_produtos=total_produtos,
         produtos_criticos=produtos_criticos,
         historico=pagination.items,
@@ -642,16 +737,46 @@ def api_extrato_estoque():
     )
 
     pagination = query.paginate(page=page, per_page=per_page, error_out=False)
-    
+
+    # Calcula em lote o total já estornado de cada saída exibida na página (evita N+1)
+    saida_ids_pagina = [
+        m.id for m in pagination.items if m.tipo in ('Saída Escola', 'Saída')
+    ]
+    mapa_estornado_por_origem = {}
+    if saida_ids_pagina:
+        rows_est = (
+            db.session.query(
+                EstoqueMovimento.movimento_origem_id,
+                func.coalesce(func.sum(EstoqueMovimento.quantidade), 0.0)
+            )
+            .filter(
+                EstoqueMovimento.tipo == 'Estorno Escola',
+                EstoqueMovimento.movimento_origem_id.in_(saida_ids_pagina)
+            )
+            .group_by(EstoqueMovimento.movimento_origem_id)
+            .all()
+        )
+        mapa_estornado_por_origem = {r[0]: float(r[1] or 0.0) for r in rows_est}
+
     movimentos_json = []
     for mov in pagination.items:
         prod_nome = mov.produto.nome if mov.produto else 'Item Removido'
         unid_consumo = mov.produto.unidade_consumo if mov.produto else 'UNID'
-        escola_nome = mov.escola.nome if mov.escola else None
+        unid_master = mov.produto.unidade_medida if mov.produto else 'CX'
+        fator_conv = float(mov.produto.fator_conversao) if (mov.produto and mov.produto.fator_conversao and mov.produto.fator_conversao > 0) else 1.0
+
+        escola_efetiva = mov.escola or (mov.solicitacao.escola if mov.solicitacao else None)
+        escola_efetiva_id = escola_efetiva.id if escola_efetiva else mov.escola_id
+        escola_nome = escola_efetiva.nome if escola_efetiva else None
 
         pdf_url = None
-        if mov.escola_id or mov.tipo == 'Saída Escola':
+        if mov.escola_id or mov.tipo in ('Saída Escola', 'Estorno Escola'):
             pdf_url = url_for('merenda.pdf_recibo_saida_movimento', movimento_id=mov.id)
+
+        eh_saida_estornavel = mov.tipo in ('Saída Escola', 'Saída') and bool(escola_efetiva_id) and bool(mov.produto)
+        qtd_ja_estornada = mapa_estornado_por_origem.get(mov.id, 0.0) if eh_saida_estornavel else 0.0
+        qtd_restante_estorno = max(0.0, float(mov.quantidade or 0.0) - qtd_ja_estornada) if eh_saida_estornavel else 0.0
+        pode_estornar = eh_saida_estornavel and qtd_restante_estorno > 0.0001
 
         movimentos_json.append({
             'id': mov.id,
@@ -660,25 +785,34 @@ def api_extrato_estoque():
             'produto_id': mov.produto_id,
             'produto_nome': prod_nome,
             'unidade_consumo': unid_consumo,
+            'unidade_medida': unid_master,
+            'fator_conversao': fator_conv,
             'quantidade': mov.quantidade,
             'quantidade_fmt': f"{mov.quantidade:.2f}",
             'quantidade_embalagem': mov.quantidade_embalagem,
             'quantidade_embalagem_fmt': f"{mov.quantidade_embalagem:.2f}" if mov.quantidade_embalagem is not None else None,
             'unidade_movimento': mov.unidade_movimento or 'unid',
-            'escola_id': mov.escola_id,
+            'escola_id': escola_efetiva_id,
             'escola_nome': escola_nome,
             'fornecedor': mov.fornecedor,
             'lote': mov.lote,
             'data_validade_str': mov.data_validade.strftime('%d/%m/%Y') if mov.data_validade else None,
+            'motivo_estorno': mov.motivo_estorno,
+            'responsavel_escola': mov.responsavel_escola,
+            'movimento_origem_id': mov.movimento_origem_id,
             'observacao': mov.observacao,
             'usuario_responsavel': mov.usuario_responsavel,
             'codigo_grupo': mov.codigo_grupo,
-            'pdf_url': pdf_url
+            'pdf_url': pdf_url,
+            'pode_estornar': pode_estornar,
+            'qtd_ja_estornada': round(qtd_ja_estornada, 2),
+            'qtd_restante_estorno': round(qtd_restante_estorno, 2)
         })
 
     # Resumo numérico do filtro
     total_entradas = query.filter(EstoqueMovimento.tipo == 'Entrada').count()
     total_saidas = query.filter(or_(EstoqueMovimento.tipo == 'Saída Escola', EstoqueMovimento.tipo == 'Saída')).count()
+    total_estornos = query.filter(EstoqueMovimento.tipo == 'Estorno Escola').count()
 
     return jsonify({
         'success': True,
@@ -696,7 +830,8 @@ def api_extrato_estoque():
         'summary': {
             'total_registros': pagination.total,
             'total_entradas': total_entradas,
-            'total_saidas': total_saidas
+            'total_saidas': total_saidas,
+            'total_estornos': total_estornos
         }
     })
 
@@ -1026,6 +1161,269 @@ def gerar_pdf_termo_entrega_profissional(titulo, subtitulo, escola_nome, escola_
     return response
 
 
+def gerar_pdf_termo_estorno_profissional(
+    escola_nome,
+    escola_obj,
+    data_emissao,
+    responsavel_almox,
+    responsavel_escola,
+    motivo_estorno,
+    itens_tabela,
+    observacao_geral=None,
+    num_protocolo=None
+):
+    from utils import cabecalho_e_rodape_moderno
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY
+    from reportlab.lib import colors
+    from reportlab.lib.units import cm
+    from flask import make_response
+    import io
+
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        rightMargin=1.5*cm,
+        leftMargin=1.5*cm,
+        topMargin=2.8*cm,
+        bottomMargin=2.0*cm
+    )
+    styles = getSampleStyleSheet()
+
+    cor_primaria = colors.HexColor('#0f766e')  # Teal institucional para diferenciar do Termo de Saída
+    style_titulo = ParagraphStyle(
+        'DocTituloEstorno',
+        parent=styles['Heading1'],
+        fontName='Helvetica-Bold',
+        fontSize=12,
+        leading=14,
+        alignment=TA_CENTER,
+        textColor=cor_primaria
+    )
+    style_subtitulo = ParagraphStyle(
+        'DocSubTituloEstorno',
+        parent=styles['Normal'],
+        fontName='Helvetica-Bold',
+        fontSize=8.5,
+        leading=11,
+        alignment=TA_CENTER,
+        textColor=colors.HexColor('#475569')
+    )
+    style_card_val = ParagraphStyle(
+        'CardValEstorno',
+        fontName='Helvetica',
+        fontSize=8,
+        leading=10,
+        textColor=colors.HexColor('#1e293b')
+    )
+    style_th = ParagraphStyle(
+        'TableTHEstorno',
+        fontName='Helvetica-Bold',
+        fontSize=8,
+        leading=10,
+        alignment=TA_CENTER,
+        textColor=colors.whitesmoke
+    )
+    style_td_center = ParagraphStyle(
+        'TableTDCenterEstorno',
+        fontName='Helvetica',
+        fontSize=8,
+        leading=10,
+        alignment=TA_CENTER,
+        textColor=colors.HexColor('#1e293b')
+    )
+    style_td_bold = ParagraphStyle(
+        'TableTDBoldEstorno',
+        fontName='Helvetica-Bold',
+        fontSize=8,
+        leading=10,
+        textColor=colors.HexColor('#0f172a')
+    )
+    style_declaracao = ParagraphStyle(
+        'DeclaracaoEstorno',
+        fontName='Helvetica-Oblique',
+        fontSize=8,
+        leading=11,
+        alignment=TA_JUSTIFY,
+        textColor=colors.HexColor('#334155')
+    )
+    style_ass_titulo = ParagraphStyle(
+        'AssTituloEstorno',
+        fontName='Helvetica-Bold',
+        fontSize=8,
+        leading=10,
+        alignment=TA_CENTER,
+        textColor=colors.HexColor('#0f172a')
+    )
+    style_ass_sub = ParagraphStyle(
+        'AssSubEstorno',
+        fontName='Helvetica',
+        fontSize=7.5,
+        leading=9,
+        alignment=TA_CENTER,
+        textColor=colors.HexColor('#64748b')
+    )
+
+    story = []
+    story.append(Paragraph("TERMO DE ESTORNO E DEVOLUÇÃO AO ESTOQUE DA MERENDA", style_titulo))
+    story.append(Paragraph("PNAE - Programa Nacional de Alimentação Escolar / Reincorporação de Gêneros Alimentícios", style_subtitulo))
+    story.append(Spacer(1, 0.3*cm))
+
+    data_str = (
+        data_emissao.strftime('%d/%m/%Y %H:%M')
+        if isinstance(data_emissao, datetime)
+        else (data_emissao.strftime('%d/%m/%Y') if hasattr(data_emissao, 'strftime') else str(data_emissao))
+    )
+    protocolo_str = num_protocolo or ("EST-" + _agora_br().strftime('%Y%m%d%H%M%S'))
+    inep_str = getattr(escola_obj, 'codigo_inep', None) or '-'
+    endereco_str = getattr(escola_obj, 'endereco', None) or '-'
+
+    card_data = [
+        [
+            Paragraph(f"<b>Unidade Escolar (Origem):</b> {escola_nome}", style_card_val),
+            Paragraph(f"<b>Nº Protocolo Estorno:</b> {protocolo_str}", style_card_val)
+        ],
+        [
+            Paragraph(f"<b>Código INEP:</b> {inep_str}", style_card_val),
+            Paragraph(f"<b>Data/Hora do Estorno:</b> {data_str}", style_card_val)
+        ],
+        [
+            Paragraph(f"<b>Endereço:</b> {endereco_str}", style_card_val),
+            Paragraph(f"<b>Recebido no Estoque por:</b> {responsavel_almox or 'Sistema'}", style_card_val)
+        ],
+        [
+            Paragraph(f"<b>Motivo da Devolução:</b> {motivo_estorno or 'Devolução de sobra escolar'}", style_card_val),
+            Paragraph(f"<b>Entregue pela Escola por:</b> {responsavel_escola or 'Não informado'}", style_card_val)
+        ],
+        [
+            Paragraph(f"<b>Observações / Justificativa:</b> {observacao_geral or '-'}", style_card_val),
+            Paragraph("<b>Destino:</b> Almoxarifado Central da Merenda", style_card_val)
+        ]
+    ]
+
+    card_table = Table(card_data, colWidths=[10.5*cm, 7.5*cm])
+    card_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#f0fdfa')),
+        ('BOX', (0, 0), (-1, -1), 0.6, cor_primaria),
+        ('INNERGRID', (0, 0), (-1, -1), 0.4, colors.HexColor('#99f6e4')),
+        ('TOPPADDING', (0, 0), (-1, -1), 4),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+        ('LEFTPADDING', (0, 0), (-1, -1), 6),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 6),
+    ]))
+    story.append(card_table)
+    story.append(Spacer(1, 0.4*cm))
+
+    table_rows = [
+        [
+            Paragraph("Item", style_th),
+            Paragraph("Gênero Alimentício / Produto", style_th),
+            Paragraph("Lote / Validade", style_th),
+            Paragraph("Qtd. Devolvida (Emb.)", style_th),
+            Paragraph("Reincorporado (+ Estoque)", style_th)
+        ]
+    ]
+
+    total_itens = len(itens_tabela)
+    for idx, row in enumerate(itens_tabela, 1):
+        p_nome = row.get('produto', '')
+        lote_val = row.get('lote_val', '--')
+        q_emb = row.get('qtd_emb', '--')
+        q_real = row.get('qtd_real', '--')
+        ref_orig = row.get('ref_origem', '')
+
+        p_cell = f"<b>{p_nome}</b>"
+        if ref_orig:
+            p_cell += f"<br/><font size=7 color='#0f766e'><i>Ref. Saída #{ref_orig}</i></font>"
+
+        table_rows.append([
+            Paragraph(str(idx), style_td_center),
+            Paragraph(p_cell, style_td_bold),
+            Paragraph(lote_val, style_td_center),
+            Paragraph(q_emb, style_td_center),
+            Paragraph(f"<font color='#0f766e'><b>+ {q_real}</b></font>", style_td_center)
+        ])
+
+    table_rows.append([
+        Paragraph("TOTAL", style_td_bold),
+        Paragraph(f"<b>{total_itens} item(ns) estornado(s) ao estoque</b>", style_td_bold),
+        Paragraph("--", style_td_center),
+        Paragraph("--", style_td_center),
+        Paragraph("--", style_td_center)
+    ])
+
+    prod_table = Table(table_rows, colWidths=[1.2*cm, 6.8*cm, 3.2*cm, 3.4*cm, 3.4*cm])
+    prod_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), cor_primaria),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+        ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cbd5e1')),
+        ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#f0fdfa')),
+        ('TOPPADDING', (0, 0), (-1, -1), 4),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+        ('ROWBACKGROUNDS', (0, 1), (-1, -2), [colors.white, colors.HexColor('#f8fafc')])
+    ]))
+    story.append(prod_table)
+    story.append(Spacer(1, 0.4*cm))
+
+    decl_text = (
+        "Atestamos que os gêneros alimentícios acima discriminados foram devidamente devolvidos pela Unidade Escolar "
+        "e conferidos no Almoxarifado Central da Merenda Escolar, encontrando-se íntegros, lacrados, em perfeitas "
+        "condições de higiene, acondicionamento e dentro do prazo de validade, sendo reincorporados ao saldo oficial "
+        "de estoque para posterior redistribuição (PNAE/FNDE)."
+    )
+    decl_table = Table([[Paragraph(decl_text, style_declaracao)]], colWidths=[18.0*cm])
+    decl_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#f1f5f9')),
+        ('BOX', (0, 0), (-1, -1), 0.5, colors.HexColor('#cbd5e1')),
+        ('TOPPADDING', (0, 0), (-1, -1), 6),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
+        ('LEFTPADDING', (0, 0), (-1, -1), 8),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 8),
+    ]))
+    story.append(decl_table)
+    story.append(Spacer(1, 0.8*cm))
+
+    ass_data = [
+        [
+            Paragraph("____________________________________________", style_ass_titulo),
+            Paragraph("____________________________________________", style_ass_titulo)
+        ],
+        [
+            Paragraph("<b>Responsável pela Devolução (Escola)</b>", style_ass_titulo),
+            Paragraph("<b>Responsável pelo Recebimento (Almoxarifado)</b>", style_ass_titulo)
+        ],
+        [
+            Paragraph(f"{responsavel_escola or 'Nome: ____________________________________'}<br/><font size=7 color='#64748b'>Unidade Escolar / Cargo / CPF</font>", style_ass_sub),
+            Paragraph(f"Almoxarifado Central da Merenda<br/><font size=7 color='#64748b'>{responsavel_almox or 'Sistema'}</font>", style_ass_sub)
+        ]
+    ]
+    ass_table = Table(ass_data, colWidths=[9.0*cm, 9.0*cm])
+    ass_table.setStyle(TableStyle([
+        ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('TOPPADDING', (0, 0), (-1, -1), 2),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+    ]))
+    story.append(ass_table)
+
+    doc.build(
+        story,
+        onFirstPage=lambda canvas, doc: cabecalho_e_rodape_moderno(canvas, doc, "Termo de Estorno / Devolução"),
+        onLaterPages=lambda canvas, doc: cabecalho_e_rodape_moderno(canvas, doc, "Termo de Estorno / Devolução")
+    )
+
+    buffer.seek(0)
+    response = make_response(buffer.getvalue())
+    response.headers['Content-Type'] = 'application/pdf'
+    response.headers['Content-Disposition'] = f'inline; filename=Termo_Estorno_{protocolo_str}.pdf'
+    return response
+
+
 @merenda_bp.route('/estoque/movimento/<int:movimento_id>/recibo-pdf')
 @login_required
 @role_required('Merenda Escolar', 'admin')
@@ -1038,7 +1436,7 @@ def pdf_recibo_saida_movimento(movimento_id):
     else:
         movimentos_grupo = [movimento]
 
-    escola = Escola.query.get(movimento.escola_id) if movimento.escola_id else None
+    escola = Escola.query.get(movimento.escola_id) if movimento.escola_id else (movimento.solicitacao.escola if movimento.solicitacao else None)
     escola_nome = escola.nome if escola else "Unidade Escolar"
 
     # Coleta todas as observações dos movimentos do grupo sem duplicar
@@ -1050,6 +1448,38 @@ def pdf_recibo_saida_movimento(movimento_id):
                 obs_grupo.append(txt)
     
     obs_geral_consolidada = " | ".join(obs_grupo) if obs_grupo else (movimento.observacao or None)
+
+    # Caso seja Estorno de Escola, gera o Termo Oficial de Estorno / Devolução
+    if movimento.tipo == 'Estorno Escola':
+        itens_estorno = []
+        for mov in movimentos_grupo:
+            produto = ProdutoMerenda.query.get(mov.produto_id) if mov.produto_id else None
+            qtd_emb = f"{mov.quantidade_embalagem:.2f} {mov.unidade_movimento or 'unid'}" if mov.quantidade_embalagem else "--"
+            qtd_real = f"{mov.quantidade:.2f} {produto.unidade_consumo if produto else 'UNID'}"
+            lote_str = mov.lote or "S/L"
+            val_str = mov.data_validade.strftime('%d/%m/%Y') if mov.data_validade else "--"
+            lote_val = f"{lote_str} / {val_str}" if (mov.lote or mov.data_validade) else "--"
+
+            itens_estorno.append({
+                'produto': produto.nome if produto else 'Gênero Alimentício',
+                'lote_val': lote_val,
+                'qtd_emb': qtd_emb,
+                'qtd_real': qtd_real,
+                'ref_origem': str(mov.movimento_origem_id) if mov.movimento_origem_id else ''
+            })
+
+        protocolo = f"EST-{movimento.codigo_grupo}" if movimento.codigo_grupo else f"EST-{movimento.id:06d}"
+        return gerar_pdf_termo_estorno_profissional(
+            escola_nome=escola_nome,
+            escola_obj=escola,
+            data_emissao=movimento.data_movimento,
+            responsavel_almox=movimento.usuario_responsavel,
+            responsavel_escola=movimento.responsavel_escola,
+            motivo_estorno=movimento.motivo_estorno,
+            itens_tabela=itens_estorno,
+            observacao_geral=obs_geral_consolidada,
+            num_protocolo=protocolo
+        )
 
     itens_tabela = []
     for mov in movimentos_grupo:
@@ -1077,6 +1507,308 @@ def pdf_recibo_saida_movimento(movimento_id):
         observacao_geral=obs_geral_consolidada,
         num_protocolo=protocolo
     )
+
+
+@merenda_bp.route('/estoque/escola/<int:escola_id>/saldo-enviado', methods=['GET'])
+@login_required
+@role_required('Merenda Escolar', 'admin')
+def api_saldo_enviado_escola(escola_id):
+    escola = Escola.query.get_or_404(escola_id)
+    saldos = _calcular_saldos_enviados_escola(escola.id)
+    return jsonify({
+        'success': True,
+        'escola_id': escola.id,
+        'escola_nome': escola.nome,
+        'saldos': {str(k): v for k, v in saldos.items()}
+    })
+
+
+@merenda_bp.route('/estoque/estorno', methods=['POST'])
+@login_required
+@role_required('Merenda Escolar', 'admin')
+def estorno_estoque_escola():
+    """
+    Registra estorno / devolução de gêneros alimentícios da Escola de volta
+    para o Estoque Central da Merenda Escolar (excluindo Agricultura Familiar).
+    Suporta estorno avulso multi-produtos ou estorno vinculado a uma saída específica (movimento_origem_id).
+    """
+    is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest' or request.is_json
+
+    def _responder_erro(msg, status_code=400):
+        if is_ajax:
+            return jsonify({'success': False, 'error': msg}), status_code
+        flash(msg, 'danger')
+        return redirect(url_for('merenda.gerenciar_estoque'))
+
+    try:
+        movimento_origem_id = request.form.get('movimento_origem_id', type=int)
+        escola_id = request.form.get('escola_id', type=int)
+        motivo_estorno = (request.form.get('motivo_estorno') or '').strip()
+        responsavel_escola = (request.form.get('responsavel_escola') or '').strip() or None
+        observacao_geral = (request.form.get('observacao') or '').strip()
+        data_estorno_str = (request.form.get('data_estorno') or '').strip()
+        justificativa_retroativa = (request.form.get('justificativa_retroativa') or '').strip()
+        conferencia_sanitaria = request.form.get('conferencia_sanitaria')
+        permitir_saldo_anterior = request.form.get('permitir_saldo_anterior') in ('1', 'true', 'on', 'sim')
+
+        movimento_origem = None
+        if movimento_origem_id:
+            movimento_origem = EstoqueMovimento.query.get(movimento_origem_id)
+            if not movimento_origem or movimento_origem.tipo not in ('Saída Escola', 'Saída'):
+                return _responder_erro('Movimento de saída original não encontrado ou inválido para estorno.')
+            escola_orig_id = movimento_origem.escola_id or (movimento_origem.solicitacao.escola_id if movimento_origem.solicitacao else None)
+            if not escola_id:
+                escola_id = escola_orig_id
+            elif escola_orig_id and escola_id != escola_orig_id:
+                return _responder_erro('A escola informada não corresponde à escola da saída original.')
+
+        if not escola_id:
+            return _responder_erro('Selecione a Escola de origem da devolução/estorno.')
+
+        escola_obj = Escola.query.get(escola_id)
+        if not escola_obj:
+            return _responder_erro('Escola selecionada não foi encontrada.')
+
+        if not motivo_estorno:
+            return _responder_erro('Informe o motivo do estorno/devolução para fins de auditoria PNAE.')
+
+        if conferencia_sanitaria not in ('1', 'true', 'on', 'sim'):
+            return _responder_erro('É obrigatório confirmar a conferência sanitária (integridade, lacre e validade dos produtos).')
+
+        # Validação de data em fuso horário BR (UTC-3)
+        agora_br = _agora_br()
+        hoje_date = agora_br.date()
+        data_movimento = agora_br
+
+        if data_estorno_str:
+            try:
+                data_estorno_dt = datetime.strptime(data_estorno_str, '%Y-%m-%d').date()
+                if data_estorno_dt > hoje_date:
+                    return _responder_erro('Lançamento não permitido: a data do estorno não pode ser futura.')
+                elif data_estorno_dt < hoje_date:
+                    if not justificativa_retroativa:
+                        return _responder_erro('A justificativa é obrigatória para estornos com data retroativa.')
+                    observacao_geral = f"{observacao_geral} [Justificativa Data Retroativa: {justificativa_retroativa}]".strip()
+                    data_movimento = datetime.combine(data_estorno_dt, agora_br.time())
+            except ValueError:
+                return _responder_erro('Formato de data inválido.')
+
+        # Captura dos itens (multi-produtos ou único)
+        produto_ids = request.form.getlist('produto_id[]')
+        quantidades = request.form.getlist('quantidade[]')
+        tipos_unidade = request.form.getlist('tipo_unidade[]')
+        lotes = request.form.getlist('lote[]')
+        datas_validade = request.form.getlist('data_validade[]')
+
+        if not produto_ids:
+            p_id = request.form.get('produto_id', type=int) or (movimento_origem.produto_id if movimento_origem else None)
+            q_val = request.form.get('quantidade', '0')
+            t_unid = request.form.get('tipo_unidade', 'base')
+            lote_val = request.form.get('lote', '')
+            val_str = request.form.get('data_validade', '')
+            if p_id:
+                produto_ids = [p_id]
+                quantidades = [q_val]
+                tipos_unidade = [t_unid]
+                lotes = [lote_val]
+                datas_validade = [val_str]
+
+        if not produto_ids:
+            return _responder_erro('Nenhum produto foi selecionado para o estorno.')
+
+        if movimento_origem and len(produto_ids) > 1:
+            return _responder_erro('Estorno vinculado a uma saída específica aceita apenas o item correspondente àquela saída.')
+
+        saldos_escola = _calcular_saldos_enviados_escola(escola_obj.id)
+        itens_processar = []
+        totais_por_produto = {}
+        erros = []
+
+        for i in range(len(produto_ids)):
+            raw_p_id = produto_ids[i]
+            raw_qtd = quantidades[i] if i < len(quantidades) else '0'
+            raw_tipo = tipos_unidade[i] if i < len(tipos_unidade) else 'base'
+            raw_lote = (lotes[i] if i < len(lotes) else '').strip() or None
+            raw_val = (datas_validade[i] if i < len(datas_validade) else '').strip()
+
+            if not raw_p_id:
+                continue
+
+            try:
+                p_id = int(raw_p_id)
+                qtd_digitada = float(str(raw_qtd).replace(',', '.'))
+            except (ValueError, TypeError):
+                continue
+
+            if qtd_digitada <= 0:
+                continue
+
+            produto = _obter_produto_para_atualizacao(p_id)
+            if not produto:
+                erros.append(f'Produto ID {p_id} não encontrado.')
+                continue
+
+            # REGRA CRÍTICA: Bloquear produtos da Agricultura Familiar neste fluxo
+            if (produto.categoria or '').strip().lower() == 'agricultura familiar':
+                erros.append(f'O produto "{produto.nome}" pertence à Agricultura Familiar e não pode ser estornado no estoque regular da Merenda Escolar.')
+                continue
+
+            if movimento_origem and movimento_origem.produto_id != produto.id:
+                erros.append(f'O produto "{produto.nome}" não corresponde ao item da saída original #{movimento_origem.id}.')
+                continue
+
+            data_validade_obj = None
+            if raw_val:
+                try:
+                    data_validade_obj = datetime.strptime(raw_val, '%Y-%m-%d').date()
+                    if data_validade_obj < hoje_date:
+                        erros.append(
+                            f'O produto "{produto.nome}" possui validade vencida ({data_validade_obj.strftime("%d/%m/%Y")}) e não deve retornar ao estoque ativo. Registre como Perda/Avaria.'
+                        )
+                        continue
+                except ValueError:
+                    erros.append(f'Data de validade inválida informada para "{produto.nome}".')
+                    continue
+
+            fator = float(produto.fator_conversao) if (produto.fator_conversao and produto.fator_conversao > 0) else 1.0
+
+            if raw_tipo == 'master' and fator > 1.0:
+                qtd_reincorporar = qtd_digitada * fator
+                unidade_movimento = produto.unidade_medida or 'CX'
+                msg_detalhe = f"{qtd_digitada:.2f} {unidade_movimento} (+{qtd_reincorporar:.2f} {produto.unidade_consumo or 'UNID'})"
+            else:
+                qtd_reincorporar = qtd_digitada
+                unidade_movimento = produto.unidade_consumo or 'UNID'
+                msg_detalhe = f"+{qtd_digitada:.2f} {unidade_movimento}"
+
+            totais_por_produto[produto.id] = totais_por_produto.get(produto.id, 0.0) + qtd_reincorporar
+
+            itens_processar.append({
+                'produto': produto,
+                'qtd_digitada': qtd_digitada,
+                'qtd_reincorporar': qtd_reincorporar,
+                'unidade_movimento': unidade_movimento,
+                'fator': fator,
+                'lote': raw_lote,
+                'data_validade': data_validade_obj,
+                'msg_detalhe': msg_detalhe
+            })
+
+        if erros:
+            db.session.rollback()
+            return _responder_erro(' '.join(erros))
+
+        if not itens_processar:
+            db.session.rollback()
+            return _responder_erro('Informe pelo menos um alimento com quantidade válida maior que zero.')
+
+        # Validação de limite: estorno vinculado à saída original vs estorno avulso
+        if movimento_origem:
+            ja_estornado_orig = (
+                db.session.query(func.coalesce(func.sum(EstoqueMovimento.quantidade), 0.0))
+                .filter(
+                    EstoqueMovimento.tipo == 'Estorno Escola',
+                    EstoqueMovimento.movimento_origem_id == movimento_origem.id
+                )
+                .scalar()
+                or 0.0
+            )
+            saldo_restante_orig = max(0.0, float(movimento_origem.quantidade or 0.0) - float(ja_estornado_orig))
+            qtd_solicitada = itens_processar[0]['qtd_reincorporar']
+            if qtd_solicitada > saldo_restante_orig + 1e-6:
+                db.session.rollback()
+                unid = itens_processar[0]['produto'].unidade_consumo or 'UNID'
+                return _responder_erro(
+                    f'Quantidade de estorno ({qtd_solicitada:.2f} {unid}) excede o saldo restante da saída #{movimento_origem.id} '
+                    f'({saldo_restante_orig:.2f} {unid} disponíveis para estorno).'
+                )
+        else:
+            for p_id, qtd_total_est in totais_por_produto.items():
+                info_saldo = saldos_escola.get(p_id, {'saldo_disponivel': 0.0})
+                saldo_enviado = info_saldo.get('saldo_disponivel', 0.0)
+                if qtd_total_est > saldo_enviado + 1e-6:
+                    if not permitir_saldo_anterior:
+                        prod_ref = next(i['produto'] for i in itens_processar if i['produto'].id == p_id)
+                        unid = prod_ref.unidade_consumo or 'UNID'
+                        db.session.rollback()
+                        return _responder_erro(
+                            f'O estorno de "{prod_ref.nome}" ({qtd_total_est:.2f} {unid}) supera o saldo líquido enviado para {escola_obj.nome} '
+                            f'no sistema ({saldo_enviado:.2f} {unid}). Caso seja sobra anterior à implantação do sistema, marque a opção '
+                            f'"Permitir estorno de saldo anterior ao sistema" e preencha a observação.'
+                        )
+                    elif not observacao_geral:
+                        db.session.rollback()
+                        return _responder_erro(
+                            'Para estornar saldo anterior ao sistema (acima do total enviado registrado), informe uma justificativa no campo Observação.'
+                        )
+
+        if permitir_saldo_anterior and not movimento_origem:
+            observacao_geral = f"{observacao_geral} [Exceção: Saldo anterior ao sistema]".strip()
+
+        codigo_grupo = f"ESTORNO-{agora_br.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
+        usuario_resp = session.get('username', 'Sistema')
+        movimentos_criados = []
+
+        for item in itens_processar:
+            prod = item['produto']
+            prod.estoque_atual = round((prod.estoque_atual or 0.0) + item['qtd_reincorporar'], 4)
+
+            obs_item = observacao_geral or f"Motivo: {motivo_estorno}"
+            if movimento_origem:
+                obs_item = f"{obs_item} [Ref. Saída #{movimento_origem.id}]".strip()
+
+            mov = EstoqueMovimento(
+                produto_id=prod.id,
+                tipo='Estorno Escola',
+                quantidade=item['qtd_reincorporar'],
+                unidade_movimento=item['unidade_movimento'],
+                quantidade_embalagem=item['qtd_digitada'],
+                fator_utilizado=item['fator'],
+                lote=item['lote'],
+                data_validade=item['data_validade'],
+                escola_id=escola_obj.id,
+                movimento_origem_id=movimento_origem.id if movimento_origem else None,
+                motivo_estorno=motivo_estorno,
+                responsavel_escola=responsavel_escola,
+                observacao=obs_item,
+                usuario_responsavel=usuario_resp,
+                codigo_grupo=codigo_grupo,
+                data_movimento=data_movimento
+            )
+            db.session.add(mov)
+            movimentos_criados.append(mov)
+
+            registrar_log(
+                f'Estorno da Escola ({escola_obj.nome}) para Estoque da Merenda: {item["msg_detalhe"]} '
+                f'do produto "{prod.nome}". Motivo: {motivo_estorno}. [Grupo: {codigo_grupo}]'
+            )
+
+        db.session.commit()
+
+        mov_id = movimentos_criados[0].id if movimentos_criados else None
+        pdf_url = url_for('merenda.pdf_recibo_saida_movimento', movimento_id=mov_id) if mov_id else None
+
+        if is_ajax:
+            return jsonify({
+                'success': True,
+                'pdf_url': pdf_url,
+                'message': f'Estorno de {len(movimentos_criados)} produto(s) da escola "{escola_obj.nome}" reincorporado ao estoque com sucesso!'
+            })
+
+        session['pdf_abrir_id'] = mov_id
+        from markupsafe import Markup
+        msg_html = Markup(
+            f'✓ <strong>Estorno registrado!</strong> {len(movimentos_criados)} produto(s) devolvido(s) por <strong>{escola_obj.nome}</strong> '
+            f'reincorporado(s) ao estoque. '
+            f'<a href="{pdf_url}" target="_blank" class="btn btn-sm btn-success text-white fw-bold ms-2 shadow-sm">'
+            f'<i class="bi bi-file-earmark-pdf-fill me-1"></i> Imprimir Termo de Estorno (PDF)</a>'
+        )
+        flash(msg_html, 'success')
+        return redirect(url_for('merenda.gerenciar_estoque'))
+
+    except Exception as e:
+        db.session.rollback()
+        return _responder_erro(f'Erro ao registrar estorno de estoque: {e}')
 
 
 @merenda_bp.route('/estoque/saidas', methods=['POST'])
@@ -1616,19 +2348,30 @@ def relatorio_saidas():
     gerar_pdf = request.args.get('gerar_pdf')
 
     resultados = []
+    resumo_escola = {
+        'total_enviado': 0.0,
+        'total_estornado': 0.0,
+        'total_liquido': 0.0,
+        'qtd_saidas': 0,
+        'qtd_estornos': 0
+    }
     if escola_id:
         query = db.session.query(
             EstoqueMovimento.id,
             EstoqueMovimento.data_movimento,
+            EstoqueMovimento.tipo,
             ProdutoMerenda.nome,
             EstoqueMovimento.quantidade,
             ProdutoMerenda.unidade_consumo,
             EstoqueMovimento.unidade_movimento,
             EstoqueMovimento.quantidade_embalagem,
-            EstoqueMovimento.usuario_responsavel
+            EstoqueMovimento.usuario_responsavel,
+            EstoqueMovimento.motivo_estorno,
+            EstoqueMovimento.observacao
         ).join(ProdutoMerenda).outerjoin(SolicitacaoMerenda).filter(
+            _filtro_produto_merenda_regular(),
             or_(EstoqueMovimento.escola_id == escola_id, SolicitacaoMerenda.escola_id == escola_id),
-            or_(EstoqueMovimento.tipo == 'Saída', EstoqueMovimento.tipo == 'Saída Escola')
+            EstoqueMovimento.tipo.in_(['Saída', 'Saída Escola', 'Estorno Escola'])
         )
 
         if data_inicio_str and data_fim_str:
@@ -1637,45 +2380,69 @@ def relatorio_saidas():
             query = query.filter(EstoqueMovimento.data_movimento.between(data_inicio, data_fim))
 
         resultados = query.order_by(EstoqueMovimento.data_movimento.desc()).all()
+
+        for r in resultados:
+            qtd = float(r.quantidade or 0.0)
+            if r.tipo == 'Estorno Escola':
+                resumo_escola['total_estornado'] += qtd
+                resumo_escola['qtd_estornos'] += 1
+            else:
+                resumo_escola['total_enviado'] += qtd
+                resumo_escola['qtd_saidas'] += 1
+        resumo_escola['total_liquido'] = resumo_escola['total_enviado'] - resumo_escola['total_estornado']
         
         if gerar_pdf:
             escola = Escola.query.get(escola_id)
             titulo = f"Relatório de Saídas para {escola.nome if escola else 'Escola'}"
             periodo = f"Período: {data_inicio_str or 'Histórico Completo'} a {data_fim_str or 'Atual'}"
-            return gerar_pdf_saidas(titulo, periodo, resultados)
+            return gerar_pdf_saidas(titulo, periodo, resultados, resumo_escola)
 
     return render_template('merenda/relatorio_saidas.html', 
                            escolas=escolas, 
                            resultados=resultados,
+                           resumo_escola=resumo_escola,
                            escola_selecionada_id=escola_id,
                            data_inicio=data_inicio_str,
                            data_fim=data_fim_str)
 
-def gerar_pdf_saidas(titulo, periodo, dados):
+def gerar_pdf_saidas(titulo, periodo, dados, resumo_escola=None):
     escola_nome = titulo.replace("Relatório de Saídas para ", "").strip()
     escola_obj = Escola.query.filter_by(nome=escola_nome).first()
 
     itens_tabela = []
     for item in dados:
+        eh_estorno = getattr(item, 'tipo', '') == 'Estorno Escola'
         qtd_emb = f"{item.quantidade_embalagem:.1f} {item.unidade_movimento or ''}" if item.quantidade_embalagem else "--"
-        qtd_real = f"{item.quantidade:.2f} {item.unidade_consumo or 'UNID'}"
+        sinal = "+" if eh_estorno else "-"
+        qtd_real = f"{sinal} {item.quantidade:.2f} {item.unidade_consumo or 'UNID'}"
+        nome_prod = f"[ESTORNO] {item.nome}" if eh_estorno else item.nome
+        obs_extra = f"Motivo: {item.motivo_estorno}" if (eh_estorno and getattr(item, 'motivo_estorno', None)) else f"Resp: {item.usuario_responsavel or 'Sistema'}"
         itens_tabela.append({
-            'produto': item.nome,
+            'produto': nome_prod,
             'qtd_emb': qtd_emb,
             'qtd_real': qtd_real,
-            'obs': f"Resp: {item.usuario_responsavel or 'Sistema'}"
+            'obs': obs_extra
         })
 
+    if resumo_escola:
+        obs_resumo = (
+            f"Saídas: {resumo_escola['qtd_saidas']} ({resumo_escola['total_enviado']:.2f}) | "
+            f"Estornos: {resumo_escola['qtd_estornos']} ({resumo_escola['total_estornado']:.2f}) | "
+            f"Líquido Efetivo: {resumo_escola['total_liquido']:.2f}."
+        )
+    else:
+        obs_resumo = f"Relatório consolidado de movimentações por escola. Total de {len(dados)} registros."
+
     return gerar_pdf_termo_entrega_profissional(
-        titulo="RELATÓRIO DE SAÍDAS E GUIA DE EXPEDIÇÃO",
+        titulo="RELATÓRIO DE SAÍDAS E ESTORNOS POR ESCOLA",
         subtitulo=f"PNAE | {periodo}",
         escola_nome=escola_nome,
         escola_obj=escola_obj,
-        data_emissao=datetime.now(),
+        data_emissao=_agora_br(),
         responsavel=session.get('username', 'Sistema'),
         itens_tabela=itens_tabela,
-        observacao_geral=f"Relatório consolidado de saídas por escola. Total de {len(dados)} entregas.",
-        num_protocolo="REL-" + datetime.now().strftime('%Y%m%d%H%M')
+        observacao_geral=obs_resumo,
+        num_protocolo="REL-" + _agora_br().strftime('%Y%m%d%H%M')
     )                       
     
     
@@ -1684,7 +2451,7 @@ def gerar_pdf_saidas(titulo, periodo, dados):
 @role_required('Merenda Escolar', 'admin')
 def relatorio_validade_lotes():
     gerar_pdf = request.args.get('gerar_pdf')
-    hoje = date.today()
+    hoje = _agora_br().date()
     data_limite_alerta = hoje + timedelta(days=30)
 
     lotes_30_dias = db.session.query(
@@ -1695,8 +2462,8 @@ def relatorio_validade_lotes():
         ProdutoMerenda.unidade_consumo,
         ProdutoMerenda.estoque_atual
     ).join(ProdutoMerenda).filter(
-        or_(ProdutoMerenda.categoria != 'Agricultura Familiar', ProdutoMerenda.categoria.is_(None)),
-        EstoqueMovimento.tipo == 'Entrada',
+        _filtro_produto_merenda_regular(),
+        EstoqueMovimento.tipo.in_(['Entrada', 'Estorno Escola']),
         EstoqueMovimento.data_validade.isnot(None),
         EstoqueMovimento.data_validade <= data_limite_alerta,
         EstoqueMovimento.data_validade >= hoje,
@@ -1835,21 +2602,45 @@ def relatorio_distribuicao_geral():
     data_fim_str = request.args.get('data_fim')
     categoria_filtro = request.args.get('categoria')
 
-    # Base query de movimentos de saída
+    # Base query de movimentos de saída e estorno escolar (excluindo Agricultura Familiar)
     base_filter = [
-        or_(ProdutoMerenda.categoria != 'Agricultura Familiar', ProdutoMerenda.categoria.is_(None)),
-        or_(EstoqueMovimento.tipo == 'Saída', EstoqueMovimento.tipo == 'Saída Escola')
+        _filtro_produto_merenda_regular(),
+        EstoqueMovimento.tipo.in_(['Saída', 'Saída Escola', 'Estorno Escola'])
+    ]
+    saidas_only_filter = [
+        _filtro_produto_merenda_regular(),
+        EstoqueMovimento.tipo.in_(['Saída', 'Saída Escola'])
     ]
 
     if data_inicio_str and data_fim_str:
         dt_ini = datetime.strptime(data_inicio_str, '%Y-%m-%d')
         dt_fim = datetime.strptime(data_fim_str, '%Y-%m-%d') + timedelta(days=1, seconds=-1)
         base_filter.append(EstoqueMovimento.data_movimento.between(dt_ini, dt_fim))
+        saidas_only_filter.append(EstoqueMovimento.data_movimento.between(dt_ini, dt_fim))
 
     if categoria_filtro:
         base_filter.append(ProdutoMerenda.categoria == categoria_filtro)
+        saidas_only_filter.append(ProdutoMerenda.categoria == categoria_filtro)
 
-    # Resultados analíticos agrupados por produto
+    enviado_expr = func.coalesce(
+        func.sum(case((EstoqueMovimento.tipo.in_(['Saída', 'Saída Escola']), EstoqueMovimento.quantidade), else_=0.0)),
+        0.0
+    )
+    estornado_expr = func.coalesce(
+        func.sum(case((EstoqueMovimento.tipo == 'Estorno Escola', EstoqueMovimento.quantidade), else_=0.0)),
+        0.0
+    )
+    liquido_expr = enviado_expr - estornado_expr
+    saidas_cnt_expr = func.coalesce(
+        func.sum(case((EstoqueMovimento.tipo.in_(['Saída', 'Saída Escola']), 1), else_=0)),
+        0
+    )
+    estornos_cnt_expr = func.coalesce(
+        func.sum(case((EstoqueMovimento.tipo == 'Estorno Escola', 1), else_=0)),
+        0
+    )
+
+    # Resultados analíticos agrupados por produto (com cálculo líquido)
     resultados_query = db.session.query(
         ProdutoMerenda.id,
         ProdutoMerenda.nome.label('produto_nome'),
@@ -1858,9 +2649,12 @@ def relatorio_distribuicao_geral():
         ProdutoMerenda.unidade_consumo,
         ProdutoMerenda.fator_conversao,
         ProdutoMerenda.estoque_atual,
-        func.sum(EstoqueMovimento.quantidade).label('total_quantidade'),
-        func.count(EstoqueMovimento.id).label('total_saidas')
-    ).join(ProdutoMerenda).filter(*base_filter).group_by(
+        enviado_expr.label('total_enviado'),
+        estornado_expr.label('total_estornado'),
+        liquido_expr.label('total_quantidade'),
+        saidas_cnt_expr.label('total_saidas'),
+        estornos_cnt_expr.label('total_estornos')
+    ).join(ProdutoMerenda, EstoqueMovimento.produto_id == ProdutoMerenda.id).filter(*base_filter).group_by(
         ProdutoMerenda.id,
         ProdutoMerenda.nome,
         ProdutoMerenda.categoria,
@@ -1868,60 +2662,74 @@ def relatorio_distribuicao_geral():
         ProdutoMerenda.unidade_consumo,
         ProdutoMerenda.fator_conversao,
         ProdutoMerenda.estoque_atual
-    ).order_by(func.sum(EstoqueMovimento.quantidade).desc()).all()
+    ).order_by(liquido_expr.desc()).all()
 
     # Formatação de equivalência máster nos resultados
     resultados = []
     total_volume_geral = 0.0
+    total_volume_enviado = 0.0
+    total_volume_estornado = 0.0
     for r in resultados_query:
         fator = float(r.fator_conversao) if (r.fator_conversao and r.fator_conversao > 0) else 1.0
-        qtd_total = float(r.total_quantidade or 0.0)
-        total_volume_geral += qtd_total
-        eq_master = f"~ {qtd_total / fator:.1f} {r.unidade_medida or 'CX'}" if fator > 1.0 else "Avulso"
+        qtd_env = float(r.total_enviado or 0.0)
+        qtd_est = float(r.total_estornado or 0.0)
+        qtd_liq = float(r.total_quantidade or 0.0)
+        total_volume_enviado += qtd_env
+        total_volume_estornado += qtd_est
+        total_volume_geral += qtd_liq
+        eq_master = f"~ {qtd_liq / fator:.1f} {r.unidade_medida or 'CX'}" if fator > 1.0 else "Avulso"
         resultados.append({
             'id': r.id,
             'produto_nome': r.produto_nome,
             'categoria': r.categoria or 'Geral',
             'unidade_consumo': r.unidade_consumo or 'UNID',
             'unidade_medida': r.unidade_medida or 'CX',
-            'total_quantidade': qtd_total,
-            'total_saidas': r.total_saidas,
+            'total_enviado': qtd_env,
+            'total_estornado': qtd_est,
+            'total_quantidade': qtd_liq,
+            'total_saidas': int(r.total_saidas or 0),
+            'total_estornos': int(r.total_estornos or 0),
             'estoque_atual': r.estoque_atual or 0.0,
             'eq_master': eq_master
         })
 
-    # KPIs de Auditoria
+    # KPIs de Auditoria (com join explícito para compatibilidade estrita PostgreSQL/Supabase)
     escolas_atendidas_count = db.session.query(
         func.count(func.distinct(EstoqueMovimento.escola_id))
-    ).filter(*base_filter).scalar() or 0
+    ).join(ProdutoMerenda, EstoqueMovimento.produto_id == ProdutoMerenda.id).filter(*saidas_only_filter).scalar() or 0
 
     expedicoes_count = db.session.query(
         func.count(EstoqueMovimento.id)
-    ).filter(*base_filter).scalar() or 0
+    ).join(ProdutoMerenda, EstoqueMovimento.produto_id == ProdutoMerenda.id).filter(*saidas_only_filter).scalar() or 0
 
-    # Categorias Stats para gráfico
+    # Categorias Stats para gráfico (Líquido)
     cat_query = db.session.query(
         ProdutoMerenda.categoria,
-        func.sum(EstoqueMovimento.quantidade).label('total')
-    ).join(ProdutoMerenda).filter(*base_filter).group_by(ProdutoMerenda.categoria).all()
+        liquido_expr.label('total')
+    ).join(ProdutoMerenda, EstoqueMovimento.produto_id == ProdutoMerenda.id)\
+     .filter(*base_filter).group_by(ProdutoMerenda.categoria).having(liquido_expr > 0).all()
 
     categorias_labels = [c.categoria or 'Geral' for c in cat_query] if cat_query else ['Geral']
-    categorias_data = [float(c.total or 0.0) for c in cat_query] if cat_query else [0]
+    categorias_data = [round(float(c.total or 0.0), 2) for c in cat_query] if cat_query else [0]
 
-    # Top Escolas Stats para gráfico
+    # Top Escolas Stats para gráfico (Líquido)
     top_escolas_query = db.session.query(
         Escola.nome,
-        func.sum(EstoqueMovimento.quantidade).label('total')
+        liquido_expr.label('total')
     ).join(EstoqueMovimento, EstoqueMovimento.escola_id == Escola.id)\
      .join(ProdutoMerenda, EstoqueMovimento.produto_id == ProdutoMerenda.id)\
      .filter(*base_filter).group_by(Escola.id, Escola.nome)\
-     .order_by(func.sum(EstoqueMovimento.quantidade).desc()).limit(5).all()
+     .having(liquido_expr > 0)\
+     .order_by(liquido_expr.desc()).limit(5).all()
 
     top_escolas_labels = [e.nome[:22] for e in top_escolas_query] if top_escolas_query else ['Sem dados']
-    top_escolas_data = [float(e.total or 0.0) for e in top_escolas_query] if top_escolas_query else [0]
+    top_escolas_data = [round(float(e.total or 0.0), 2) for e in top_escolas_query] if top_escolas_query else [0]
 
-    # Lista de todas as categorias cadastradas para o filtro
-    categorias_disponiveis = [r[0] for r in db.session.query(ProdutoMerenda.categoria).distinct().all() if r[0]]
+    # Lista de todas as categorias cadastradas para o filtro (excluindo Agricultura Familiar)
+    categorias_disponiveis = [
+        r[0] for r in db.session.query(ProdutoMerenda.categoria).filter(_filtro_produto_merenda_regular()).distinct().all()
+        if r[0]
+    ]
 
     # PDF EXECUTIVO DE AUDITORIA (PNAE/TCE)
     if gerar_pdf:
@@ -1962,17 +2770,17 @@ def relatorio_distribuicao_geral():
 
         story.append(Paragraph("RELATÓRIO AUDITÁVEL CONSOLIDADO DE DISTRIBUIÇÃO DA MERENDA", title_style))
         periodo_txt = f"Período de Referência: {data_inicio_str} a {data_fim_str}" if data_inicio_str and data_fim_str else "Período: Histórico Completo de Expedições"
-        story.append(Paragraph(f"{periodo_txt} | Protocolo Oficial: PNAE-{datetime.now().strftime('%Y%m%d%H%M')}", sub_style))
+        story.append(Paragraph(f"{periodo_txt} | Protocolo Oficial: PNAE-{_agora_br().strftime('%Y%m%d%H%M')}", sub_style))
         story.append(Spacer(1, 0.4*cm))
 
-        # Quadro de Indicadores Resumidos
+        # Quadro de Indicadores Resumidos (com estornos)
         kpi_table_data = [
-            ['Volume Total Distribuído', 'Expedições Realizadas', 'Escolas Atendidas', 'Variedade de Itens'],
+            ['Volume Líquido Distribuído', 'Total Estornado', 'Expedições Realizadas', 'Escolas Atendidas'],
             [
                 f"{total_volume_geral:,.2f} UN/KG/L",
+                f"{total_volume_estornado:,.2f} UN/KG/L",
                 f"{expedicoes_count} guias",
-                f"{escolas_atendidas_count} escolas",
-                f"{len(resultados)} alimentos"
+                f"{escolas_atendidas_count} escolas"
             ]
         ]
         kpi_table = Table(kpi_table_data, colWidths=[4.5*cm, 4.5*cm, 4.5*cm, 4.5*cm])
@@ -1991,28 +2799,29 @@ def relatorio_distribuicao_geral():
         story.append(kpi_table)
         story.append(Spacer(1, 0.6*cm))
 
-        # Tabela Analítica
-        table_data = [['#', 'Alimento / Produto', 'Categoria', 'Total Distribuído', 'Equiv. Caixas', 'Nº Saídas']]
+        # Tabela Analítica (com Enviado, Estornado e Líquido)
+        table_data = [['#', 'Alimento / Produto', 'Categoria', 'Enviado', 'Estornado', 'Líquido', 'Equiv. Master']]
         idx = 1
         for res in resultados:
             table_data.append([
                 str(idx),
                 res['produto_nome'],
                 res['categoria'],
+                f"{res['total_enviado']:.2f} {res['unidade_consumo']}",
+                f"{res['total_estornado']:.2f} {res['unidade_consumo']}" if res['total_estornado'] > 0 else "0.00",
                 f"{res['total_quantidade']:.2f} {res['unidade_consumo']}",
-                res['eq_master'],
-                f"{res['total_saidas']} reg."
+                res['eq_master']
             ])
             idx += 1
 
-        t = Table(table_data, colWidths=[1*cm, 6.5*cm, 3.5*cm, 3.5*cm, 2.5*cm, 1.8*cm])
+        t = Table(table_data, colWidths=[0.8*cm, 5.4*cm, 2.7*cm, 2.4*cm, 2.1*cm, 2.4*cm, 2.2*cm])
         t.setStyle(TableStyle([
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1a237e')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
             ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
             ('ALIGN', (1, 1), (1, -1), 'LEFT'),
             ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-            ('FONTSIZE', (0, 0), (-1, -1), 8),
+            ('FONTSIZE', (0, 0), (-1, -1), 7.5),
             ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cfd8dc')),
             ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f5f5f5')])
         ]))
@@ -2023,7 +2832,7 @@ def relatorio_distribuicao_geral():
         story.append(KeepTogether([
             Paragraph("PARECER E ASSINATURAS DE AUDITORIA E PRESTAÇÃO DE CONTAS", styles['Heading4']),
             Spacer(1, 0.3*cm),
-            Paragraph("Atestamos para os devidos fins de comprovação junto ao PNAE/FNDE e Tribunal de Contas que a distribuição de gêneros alimentícios discriminada acima obedeceu rigorosamente aos critérios nutricionais e logísticos estabelecidos.", styles['Normal']),
+            Paragraph("Atestamos para os devidos fins de comprovação junto ao PNAE/FNDE e Tribunal de Contas que a distribuição líquida de gêneros alimentícios discriminada acima (já abatidos os estornos/devoluções reincorporados ao estoque central) obedeceu rigorosamente aos critérios nutricionais e logísticos estabelecidos.", styles['Normal']),
             Spacer(1, 1.2*cm),
             Table([
                 [
@@ -2054,6 +2863,8 @@ def relatorio_distribuicao_geral():
         categoria_selecionada=categoria_filtro,
         categorias_disponiveis=categorias_disponiveis,
         total_volume_geral=total_volume_geral,
+        total_volume_enviado=total_volume_enviado,
+        total_volume_estornado=total_volume_estornado,
         escolas_atendidas_count=escolas_atendidas_count,
         expedicoes_count=expedicoes_count,
         categorias_labels=categorias_labels,

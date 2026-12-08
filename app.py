@@ -178,15 +178,19 @@ from models import *
 
 def garantir_schema_estoque_movimento():
     with app.app_context():
+        dialect = db.engine.dialect.name
+        lock_acquired = False
         try:
             from sqlalchemy import text
-            db.create_all()
-            
-            try:
+
+            if dialect == "postgresql":
                 with db.engine.begin() as conn:
-                    conn.execute(text("ALTER TABLE estoque_movimento ALTER COLUMN tipo TYPE VARCHAR(50);"))
-            except Exception:
-                pass
+                    lock_acquired = bool(conn.execute(text("SELECT pg_try_advisory_lock(3609002)")).scalar())
+                if not lock_acquired:
+                    # Outro worker do Gunicorn já está aplicando a verificação de schema
+                    return
+
+            db.create_all()
 
             colunas = [
                 ("unidade_movimento", "VARCHAR(20)"),
@@ -194,20 +198,60 @@ def garantir_schema_estoque_movimento():
                 ("fator_utilizado", "FLOAT DEFAULT 1.0"),
                 ("escola_id", "INTEGER"),
                 ("observacao", "TEXT"),
-                ("codigo_grupo", "VARCHAR(50)")
+                ("codigo_grupo", "VARCHAR(50)"),
+                ("movimento_origem_id", "INTEGER"),
+                ("motivo_estorno", "VARCHAR(150)"),
+                ("responsavel_escola", "VARCHAR(150)"),
             ]
-            for col_nome, col_tipo in colunas:
+
+            if dialect == "postgresql":
                 try:
                     with db.engine.begin() as conn:
-                        conn.execute(text(f"ALTER TABLE estoque_movimento ADD COLUMN IF NOT EXISTS {col_nome} {col_tipo};"))
+                        conn.execute(text("ALTER TABLE estoque_movimento ALTER COLUMN tipo TYPE VARCHAR(50);"))
                 except Exception:
+                    pass
+
+                with db.engine.begin() as conn:
+                    for col_nome, col_tipo in colunas:
+                        conn.execute(
+                            text(f'ALTER TABLE estoque_movimento ADD COLUMN IF NOT EXISTS "{col_nome}" {col_tipo};')
+                        )
+                    conn.execute(
+                        text("CREATE INDEX IF NOT EXISTS idx_estoque_movimento_origem ON estoque_movimento (movimento_origem_id);")
+                    )
+                    conn.execute(
+                        text("CREATE INDEX IF NOT EXISTS idx_estoque_movimento_escola_tipo ON estoque_movimento (escola_id, tipo);")
+                    )
+            else:
+                with db.engine.begin() as conn:
+                    cols_existentes = {
+                        row[1] for row in conn.execute(text("PRAGMA table_info(estoque_movimento)")).fetchall()
+                    }
+                    for col_nome, col_tipo in colunas:
+                        if col_nome not in cols_existentes:
+                            try:
+                                conn.execute(text(f"ALTER TABLE estoque_movimento ADD COLUMN {col_nome} {col_tipo};"))
+                            except Exception:
+                                pass
                     try:
-                        with db.engine.begin() as conn:
-                            conn.execute(text(f"ALTER TABLE estoque_movimento ADD COLUMN {col_nome} {col_tipo};"))
+                        conn.execute(
+                            text("CREATE INDEX IF NOT EXISTS idx_estoque_movimento_origem ON estoque_movimento (movimento_origem_id);")
+                        )
+                        conn.execute(
+                            text("CREATE INDEX IF NOT EXISTS idx_estoque_movimento_escola_tipo ON estoque_movimento (escola_id, tipo);")
+                        )
                     except Exception:
                         pass
         except Exception as e:
             print(f"Verificação de schema estoque_movimento: {e}")
+        finally:
+            if dialect == "postgresql" and lock_acquired:
+                try:
+                    from sqlalchemy import text
+                    with db.engine.begin() as conn:
+                        conn.execute(text("SELECT pg_advisory_unlock(3609002)"))
+                except Exception:
+                    pass
 
 def garantir_schema_academico():
     with app.app_context():

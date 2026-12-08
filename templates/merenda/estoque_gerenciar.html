@@ -116,6 +116,11 @@
                     </button>
                 </li>
                 <li class="nav-item" role="presentation">
+                    <button class="nav-item nav-link py-3 fw-bold border-0 text-info" id="estorno-tab" data-bs-toggle="tab" data-bs-target="#estorno" type="button" role="tab">
+                        <i class="bi bi-arrow-return-left me-2"></i>Estorno de Escola (+ Devolução)
+                    </button>
+                </li>
+                <li class="nav-item" role="presentation">
                     <button class="nav-item nav-link py-3 fw-bold border-0 text-secondary" id="extrato-tab" data-bs-toggle="tab" data-bs-target="#extrato" type="button" role="tab">
                         <i class="bi bi-journal-text me-2"></i>Extrato Auditável
                     </button>
@@ -395,6 +400,174 @@
                     </form>
                 </div>
 
+                <!-- ABA 3.5: ESTORNO / DEVOLUÇÃO DA ESCOLA PARA O ESTOQUE -->
+                <div class="tab-pane fade" id="estorno" role="tabpanel">
+                    <div class="alert alert-info border border-info-subtle d-flex align-items-center mb-4 py-2 px-3 rounded-3 small">
+                        <i class="bi bi-arrow-return-left fs-4 text-info me-3"></i>
+                        <div>
+                            <strong>Estorno / Devolução de Sobra Escolar (Merenda Regular):</strong>
+                            Registre aqui os alimentos que sobraram na escola e retornam ao Almoxarifado Central da Merenda Escolar.
+                            Os saldos serão <strong>reincorporados (+)</strong> ao estoque, abatidos do consumo líquido da escola e será gerado o <strong>Termo de Estorno em PDF</strong>.
+                            <em>(Produtos da Agricultura Familiar possuem fluxo próprio e não aparecem nesta tela.)</em>
+                        </div>
+                    </div>
+
+                    <form action="{{ url_for('merenda.estorno_estoque_escola') }}" method="POST" id="form_estorno_estoque">
+                        <input type="hidden" name="justificativa_retroativa" id="justificativa_retroativa_estorno">
+
+                        <!-- Cabeçalho do Estorno -->
+                        <div class="row g-3 mb-3">
+                            <div class="col-md-4">
+                                <label for="estorno_escola_id" class="form-label fw-bold">Escola de Origem (Quem devolve) <span class="text-danger">*</span></label>
+                                <select class="form-select form-select-lg border-info" name="escola_id" id="estorno_escola_id" required onchange="carregarSaldosEnviadosEscola()">
+                                    <option value="" disabled selected>-- Selecione a Escola --</option>
+                                    {% for esc in escolas %}
+                                    <option value="{{ esc.id }}">{{ esc.nome }}</option>
+                                    {% endfor %}
+                                </select>
+                                <div id="status_saldos_escola_estorno" class="form-text small text-muted">
+                                    Selecione a escola para carregar o histórico de itens enviados.
+                                </div>
+                            </div>
+
+                            <div class="col-md-2">
+                                <label for="data_estorno" class="form-label fw-bold">Data do Estorno <span class="text-danger">*</span></label>
+                                <input type="date" class="form-control form-control-lg border-info fw-bold" name="data_estorno" id="data_estorno" value="{{ data_hoje or '' }}" required>
+                            </div>
+
+                            <div class="col-md-3">
+                                <label for="estorno_motivo" class="form-label fw-bold">Motivo da Devolução <span class="text-danger">*</span></label>
+                                <select class="form-select form-select-lg" name="motivo_estorno" id="estorno_motivo" required>
+                                    <option value="" disabled selected>-- Selecione o motivo --</option>
+                                    {% for m in motivos_estorno %}
+                                    <option value="{{ m }}">{{ m }}</option>
+                                    {% endfor %}
+                                </select>
+                            </div>
+
+                            <div class="col-md-3">
+                                <label for="estorno_responsavel_escola" class="form-label fw-bold">Responsável na Escola</label>
+                                <input type="text" class="form-control form-control-lg" name="responsavel_escola" id="estorno_responsavel_escola" placeholder="Ex: Maria Silva (Diretora/Merendeira)">
+                            </div>
+                        </div>
+
+                        <div class="row g-3 mb-3">
+                            <div class="col-12">
+                                <label for="observacao_estorno" class="form-label fw-bold">Observações / Detalhes da Devolução</label>
+                                <input type="text" class="form-control" name="observacao" id="observacao_estorno" placeholder="Ex: Sobra do recesso escolar de julho, produtos conferidos e lacrados.">
+                            </div>
+                        </div>
+
+                        <!-- Card com Lista de Produtos Devolvidos -->
+                        <div class="card border border-info-subtle shadow-sm mb-3">
+                            <div class="card-header bg-info-subtle py-2 d-flex justify-content-between align-items-center">
+                                <h6 class="fw-bold text-info-emphasis m-0">
+                                    <i class="bi bi-box-arrow-in-left me-2"></i>Itens Devolvidos pela Escola (Reincorporação ao Estoque)
+                                </h6>
+                                <span class="badge bg-white text-info border border-info small">Multi-produtos</span>
+                            </div>
+                            <div class="card-body p-0">
+                                <div class="table-responsive">
+                                    <table class="table table-hover align-middle mb-0" id="tabela_estorno_itens">
+                                        <thead class="table-light">
+                                            <tr>
+                                                <th style="width: 34%;">Produto / Alimento *</th>
+                                                <th style="width: 19%;">Embalagem</th>
+                                                <th style="width: 14%;">Quantidade *</th>
+                                                <th style="width: 13%;">Lote (Opc.)</th>
+                                                <th style="width: 14%;">Validade (Opc.)</th>
+                                                <th style="width: 6%;" class="text-center">Ação</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="container_linhas_estorno">
+                                            <tr class="linha-estorno">
+                                                <td>
+                                                    <select class="form-select select-produto-estorno" name="produto_id[]" required onchange="atualizarCalcEstornoLinha(this)">
+                                                        <option value="" disabled selected>-- Selecione o alimento --</option>
+                                                        {% for p in produtos %}
+                                                        <option value="{{ p.id }}"
+                                                                data-saldo="{{ p.estoque_atual or 0.0 }}"
+                                                                data-fator="{{ p.fator_conversao or 1.0 }}"
+                                                                data-unidade-consumo="{{ p.unidade_consumo or 'UNID' }}"
+                                                                data-unidade-master="{{ p.unidade_medida or 'CX' }}">
+                                                            {{ p.nome }} (Estoque: {{ "%.1f"|format(p.estoque_atual or 0) }} {{ p.unidade_consumo or 'UNID' }})
+                                                        </option>
+                                                        {% endfor %}
+                                                    </select>
+                                                    <div class="feedback-estorno-linha small mt-1"></div>
+                                                </td>
+                                                <td>
+                                                    <select class="form-select select-unidade-estorno" name="tipo_unidade[]" onchange="atualizarCalcEstornoLinha(this)">
+                                                        <option value="base">🔢 Unidades / KG (Consumo)</option>
+                                                        <option value="master">📦 Caixa / Fardo Inteiro</option>
+                                                    </select>
+                                                </td>
+                                                <td>
+                                                    <input type="number" step="0.01" min="0.01" class="form-control input-qtd-estorno" name="quantidade[]" required placeholder="Ex: 5" oninput="atualizarCalcEstornoLinha(this)">
+                                                </td>
+                                                <td>
+                                                    <input type="text" class="form-control input-lote-estorno" name="lote[]" placeholder="Lote">
+                                                </td>
+                                                <td>
+                                                    <input type="date" class="form-control input-validade-estorno" name="data_validade[]" title="Data de validade (FEFO)">
+                                                </td>
+                                                <td class="text-center">
+                                                    <button type="button" class="btn btn-outline-danger btn-sm btn-remove-linha-estorno" onclick="removerLinhaEstorno(this)" title="Remover item" style="display: none;">
+                                                        <i class="bi bi-trash"></i>
+                                                    </button>
+                                                </td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                            <div class="card-footer bg-light py-2 text-start">
+                                <button type="button" class="btn btn-outline-info fw-bold shadow-sm" id="btn_add_linha_estorno">
+                                    <i class="bi bi-plus-circle-fill me-1"></i> + Adicionar Outro Alimento Devolvido
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Conferência Sanitária & Exceção de Saldo Histórico -->
+                        <div class="card border bg-light mb-3">
+                            <div class="card-body py-3">
+                                <div class="form-check mb-2">
+                                    <input class="form-check-input border-success" type="checkbox" value="1" id="conferencia_sanitaria_estorno" name="conferencia_sanitaria" required>
+                                    <label class="form-check-label fw-bold text-dark" for="conferencia_sanitaria_estorno">
+                                        <i class="bi bi-shield-check text-success me-1"></i>
+                                        Confirmo que os gêneros alimentícios devolvidos encontram-se íntegros, lacrados, higienizados e dentro do prazo de validade (aptos para reincorporação ao estoque). <span class="text-danger">*</span>
+                                    </label>
+                                </div>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" value="1" id="permitir_saldo_anterior" name="permitir_saldo_anterior" onchange="atualizarTodasLinhasEstorno()">
+                                    <label class="form-check-label small text-muted" for="permitir_saldo_anterior">
+                                        Permitir estorno de saldo anterior à implantação do sistema (caso a escola possua sobra de envios ainda não lançados aqui — exige justificativa na observação).
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Resumo Geral do Estorno -->
+                        <div class="row mt-2">
+                            <div class="col-12">
+                                <div id="feedback_estorno_geral" class="alert alert-info d-flex align-items-center shadow-sm" style="display: none;">
+                                    <i class="bi bi-arrow-return-left fs-3 me-3"></i>
+                                    <div>
+                                        <h6 class="fw-bold mb-1">Resumo do Estorno ao Estoque</h6>
+                                        <div id="feedback_estorno_geral_texto" class="mb-0 fs-6"></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="mt-4 text-end">
+                            <button type="submit" class="btn btn-info text-white btn-lg px-5 fw-bold shadow-sm" id="btn_submit_estorno">
+                                <i class="bi bi-arrow-return-left me-1"></i> Confirmar Estorno e Gerar Termo PDF
+                            </button>
+                        </div>
+                    </form>
+                </div>
+
                 <!-- ABA 4: EXTRATO AUDITÁVEL -->
                 <div class="tab-pane fade" id="extrato" role="tabpanel">
                     <!-- Cabeçalho e Métricas do Extrato -->
@@ -406,7 +579,7 @@
                             <p class="text-muted small mb-0">Rastreabilidade completa de entradas, saídas por escola, avarias e ajustes com filtros dinâmicos.</p>
                         </div>
                         <!-- Mini Badges de Resumo -->
-                        <div class="d-flex gap-2">
+                        <div class="d-flex flex-wrap gap-2">
                             <span class="badge bg-light text-dark border px-3 py-2 fs-6 shadow-sm">
                                 📊 Total: <strong id="summary_total_reg" class="text-primary">{{ pagination.total if pagination else historico|length }}</strong>
                             </span>
@@ -415,6 +588,9 @@
                             </span>
                             <span class="badge bg-primary-subtle text-primary border border-primary px-3 py-2 fs-6 shadow-sm">
                                 📤 Saídas: <strong id="summary_total_saidas">--</strong>
+                            </span>
+                            <span class="badge bg-info-subtle text-info border border-info px-3 py-2 fs-6 shadow-sm">
+                                ↩️ Estornos: <strong id="summary_total_estornos">--</strong>
                             </span>
                         </div>
                     </div>
@@ -447,6 +623,7 @@
                                             <option value="Todos">Todos os Tipos</option>
                                             <option value="Entrada">📥 Entrada (+ Compra)</option>
                                             <option value="Saída Escola">🏫 Saída p/ Escola</option>
+                                            <option value="Estorno Escola">↩️ Estorno de Escola (+)</option>
                                             <option value="Perda/Avaria">🗑️ Perda / Avaria</option>
                                             <option value="Ajuste Saldo">⚙️ Ajuste Saldo</option>
                                         </select>
@@ -515,7 +692,7 @@
                                     <th style="width: 13%;">Qtd Liquidada</th>
                                     <th style="width: 16%;">Escola / Fornecedor</th>
                                     <th style="width: 10%;">Responsável</th>
-                                    <th style="width: 8%;" class="text-center">Recibo</th>
+                                    <th style="width: 11%;" class="text-center">Ações / Recibo</th>
                                 </tr>
                             </thead>
                             <tbody id="tbodyExtrato">
@@ -527,6 +704,8 @@
                                             <span class="badge bg-success-subtle text-success border border-success"><i class="bi bi-arrow-down-left"></i> Entrada</span>
                                         {% elif mov.tipo == 'Saída Escola' %}
                                             <span class="badge bg-primary-subtle text-primary border border-primary"><i class="bi bi-building"></i> Escola</span>
+                                        {% elif mov.tipo == 'Estorno Escola' %}
+                                            <span class="badge bg-info-subtle text-info border border-info"><i class="bi bi-arrow-return-left"></i> Estorno Escola</span>
                                         {% elif 'Perda' in mov.tipo or 'Avaria' in mov.tipo %}
                                             <span class="badge bg-danger-subtle text-danger border border-danger"><i class="bi bi-trash"></i> Perda/Descarte</span>
                                         {% else %}
@@ -546,13 +725,18 @@
                                     <td>
                                         {% if mov.tipo == 'Entrada' %}
                                             <span class="fw-bold text-success fs-6"><i class="bi bi-plus-circle-fill me-1"></i>+{{ "%.2f"|format(mov.quantidade) }} {{ mov.produto.unidade_consumo if mov.produto else '' }}</span>
+                                        {% elif mov.tipo == 'Estorno Escola' %}
+                                            <span class="fw-bold text-info fs-6"><i class="bi bi-plus-circle-fill me-1"></i>+{{ "%.2f"|format(mov.quantidade) }} {{ mov.produto.unidade_consumo if mov.produto else '' }}</span>
                                         {% else %}
                                             <span class="fw-bold text-danger fs-6"><i class="bi bi-dash-circle-fill me-1"></i>-{{ "%.2f"|format(mov.quantidade) }} {{ mov.produto.unidade_consumo if mov.produto else '' }}</span>
                                         {% endif %}
                                     </td>
                                     <td class="small">
                                         {% if mov.escola %}
-                                            <strong class="text-primary"><i class="bi bi-building"></i> {{ mov.escola.nome }}</strong>
+                                            <strong class="{{ 'text-info' if mov.tipo == 'Estorno Escola' else 'text-primary' }}"><i class="bi bi-building"></i> {{ mov.escola.nome }}</strong>
+                                            {% if mov.tipo == 'Estorno Escola' and mov.motivo_estorno %}
+                                                <div class="text-muted" style="font-size: 0.75rem;"><i class="bi bi-chat-left-text me-1"></i>{{ mov.motivo_estorno }}</div>
+                                            {% endif %}
                                         {% elif mov.fornecedor %}
                                             <span class="text-secondary"><i class="bi bi-truck"></i> {{ mov.fornecedor }}</span>
                                         {% else %}
@@ -561,13 +745,19 @@
                                     </td>
                                     <td class="small text-muted">{{ mov.usuario_responsavel }}</td>
                                     <td class="text-center">
-                                        {% if mov.escola_id or mov.tipo == 'Saída Escola' %}
-                                        <a href="{{ url_for('merenda.pdf_recibo_saida_movimento', movimento_id=mov.id) }}" target="_blank" class="btn btn-sm btn-outline-danger shadow-sm py-0 px-2" title="Imprimir Termo de Entrega">
-                                            <i class="bi bi-file-pdf-fill"></i> PDF
-                                        </a>
-                                        {% else %}
-                                        <span class="text-muted small">--</span>
-                                        {% endif %}
+                                        <div class="d-flex justify-content-center gap-1 flex-wrap">
+                                            {% if mov.tipo == 'Estorno Escola' %}
+                                            <a href="{{ url_for('merenda.pdf_recibo_saida_movimento', movimento_id=mov.id) }}" target="_blank" class="btn btn-sm btn-outline-info shadow-sm py-0 px-2" title="Imprimir Termo de Estorno">
+                                                <i class="bi bi-file-pdf-fill"></i> Termo
+                                            </a>
+                                            {% elif mov.escola_id or mov.tipo == 'Saída Escola' %}
+                                            <a href="{{ url_for('merenda.pdf_recibo_saida_movimento', movimento_id=mov.id) }}" target="_blank" class="btn btn-sm btn-outline-danger shadow-sm py-0 px-2" title="Imprimir Termo de Entrega">
+                                                <i class="bi bi-file-pdf-fill"></i> PDF
+                                            </a>
+                                            {% else %}
+                                            <span class="text-muted small">--</span>
+                                            {% endif %}
+                                        </div>
                                     </td>
                                 </tr>
                                 {% else %}
@@ -639,7 +829,7 @@
         <div class="modal-content border-0 shadow">
             <div class="modal-header bg-warning text-dark">
                 <h5 class="modal-title fw-bold" id="modalJustificativaLabel">
-                    <i class="bi bi-clock-history me-2"></i>Justificativa de Saída Retroativa
+                    <i class="bi bi-clock-history me-2"></i>Justificativa de Data Retroativa
                 </h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
             </div>
@@ -647,12 +837,12 @@
                 <div class="alert alert-warning d-flex align-items-center small mb-3">
                     <i class="bi bi-exclamation-triangle-fill fs-4 me-2"></i>
                     <div>
-                        Você está registrando uma saída com data retroativa (<strong id="txt_data_retroativa_exibida"></strong>). Por favor, informe a justificativa abaixo.
+                        Você está registrando uma movimentação com data retroativa (<strong id="txt_data_retroativa_exibida"></strong>). Por favor, informe a justificativa abaixo.
                     </div>
                 </div>
                 <div class="mb-2">
                     <label for="txt_justificativa_modal" class="form-label fw-bold">Motivo / Justificativa da Data Retroativa <span class="text-danger">*</span></label>
-                    <textarea class="form-control" id="txt_justificativa_modal" rows="3" placeholder="Ex: Ficha de entrega nº 45 entregue com atraso pelo motorista no dia anterior." required></textarea>
+                    <textarea class="form-control" id="txt_justificativa_modal" rows="3" placeholder="Ex: Documento/guia entregue com atraso pela unidade escolar no dia anterior." required></textarea>
                     <div id="erro_justificativa_modal" class="text-danger small mt-1" style="display: none;">
                         ⚠️ A justificativa é obrigatória para lançamentos com data retroativa.
                     </div>
@@ -664,6 +854,123 @@
                     <i class="bi bi-check-circle-fill me-1"></i> Confirmar e Enviar
                 </button>
             </div>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL 3: ESTORNO RÁPIDO A PARTIR DE UMA SAÍDA NO EXTRATO -->
+<div class="modal fade" id="modalEstornoRapido" tabindex="-1" aria-labelledby="modalEstornoRapidoLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+        <div class="modal-content border-0 shadow">
+            <form action="{{ url_for('merenda.estorno_estoque_escola') }}" method="POST" id="form_estorno_rapido">
+                <input type="hidden" name="movimento_origem_id" id="estorno_rapido_movimento_id">
+                <input type="hidden" name="escola_id" id="estorno_rapido_escola_id">
+                <input type="hidden" name="produto_id" id="estorno_rapido_produto_id">
+
+                <div class="modal-header bg-info text-white">
+                    <h5 class="modal-title fw-bold" id="modalEstornoRapidoLabel">
+                        <i class="bi bi-arrow-return-left me-2"></i>Estornar Saída da Escola para o Estoque
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Fechar"></button>
+                </div>
+
+                <div class="modal-body">
+                    <div class="alert alert-light border border-info-subtle mb-3 small">
+                        <div class="row g-2">
+                            <div class="col-md-6">
+                                <span class="text-muted">Escola de Origem:</span><br>
+                                <strong id="estorno_rapido_escola_nome" class="text-dark fs-6">--</strong>
+                            </div>
+                            <div class="col-md-6">
+                                <span class="text-muted">Alimento / Produto:</span><br>
+                                <strong id="estorno_rapido_produto_nome" class="text-dark fs-6">--</strong>
+                            </div>
+                            <div class="col-md-4">
+                                <span class="text-muted">Saída Original:</span>
+                                <strong id="estorno_rapido_qtd_orig" class="text-danger">--</strong>
+                            </div>
+                            <div class="col-md-4">
+                                <span class="text-muted">Já Estornado:</span>
+                                <strong id="estorno_rapido_qtd_ja" class="text-info">--</strong>
+                            </div>
+                            <div class="col-md-4">
+                                <span class="text-muted">Disponível p/ Estorno:</span>
+                                <strong id="estorno_rapido_qtd_disp" class="text-success">--</strong>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-4">
+                            <label for="estorno_rapido_tipo_unidade" class="form-label fw-bold">Embalagem</label>
+                            <select class="form-select" name="tipo_unidade" id="estorno_rapido_tipo_unidade" onchange="atualizarFeedbackEstornoRapido()">
+                                <option value="base">🔢 Unidades / KG (Consumo)</option>
+                                <option value="master">📦 Caixa / Fardo Inteiro</option>
+                            </select>
+                        </div>
+                        <div class="col-md-4">
+                            <label for="estorno_rapido_quantidade" class="form-label fw-bold">Quantidade a Estornar <span class="text-danger">*</span></label>
+                            <input type="number" step="0.01" min="0.01" class="form-control fw-bold border-info" name="quantidade" id="estorno_rapido_quantidade" required oninput="atualizarFeedbackEstornoRapido()">
+                        </div>
+                        <div class="col-md-4">
+                            <label for="estorno_rapido_data" class="form-label fw-bold">Data do Estorno <span class="text-danger">*</span></label>
+                            <input type="date" class="form-control" name="data_estorno" id="estorno_rapido_data" value="{{ data_hoje or '' }}" required>
+                        </div>
+                    </div>
+
+                    <div id="estorno_rapido_feedback" class="alert alert-info py-2 px-3 small mb-3" style="display: none;"></div>
+
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-6">
+                            <label for="estorno_rapido_motivo" class="form-label fw-bold">Motivo da Devolução <span class="text-danger">*</span></label>
+                            <select class="form-select" name="motivo_estorno" id="estorno_rapido_motivo" required>
+                                <option value="" disabled selected>-- Selecione o motivo --</option>
+                                {% for m in motivos_estorno %}
+                                <option value="{{ m }}">{{ m }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="estorno_rapido_responsavel" class="form-label fw-bold">Responsável na Escola</label>
+                            <input type="text" class="form-control" name="responsavel_escola" id="estorno_rapido_responsavel" placeholder="Quem devolveu pela escola">
+                        </div>
+                    </div>
+
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-4">
+                            <label for="estorno_rapido_lote" class="form-label fw-bold">Lote (Opcional)</label>
+                            <input type="text" class="form-control" name="lote" id="estorno_rapido_lote" placeholder="Ex: L-2026">
+                        </div>
+                        <div class="col-md-4">
+                            <label for="estorno_rapido_validade" class="form-label fw-bold">Validade (Opcional)</label>
+                            <input type="date" class="form-control" name="data_validade" id="estorno_rapido_validade">
+                        </div>
+                        <div class="col-md-4">
+                            <label for="estorno_rapido_just_retro" class="form-label fw-bold">Justificativa Retroativa</label>
+                            <input type="text" class="form-control" name="justificativa_retroativa" id="estorno_rapido_just_retro" placeholder="Se data anterior a hoje">
+                        </div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="estorno_rapido_obs" class="form-label fw-bold">Observação</label>
+                        <input type="text" class="form-control" name="observacao" id="estorno_rapido_obs" placeholder="Detalhes adicionais da devolução...">
+                    </div>
+
+                    <div class="form-check p-2 bg-light rounded border">
+                        <input class="form-check-input ms-1 me-2 border-success" type="checkbox" value="1" id="estorno_rapido_conferencia" name="conferencia_sanitaria" required>
+                        <label class="form-check-label small fw-bold text-dark" for="estorno_rapido_conferencia">
+                            Confirmo que os produtos devolvidos estão íntegros, lacrados e dentro do prazo de validade. <span class="text-danger">*</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="modal-footer bg-light border-0">
+                    <button type="button" class="btn btn-outline-secondary fw-bold" data-bs-dismiss="modal">Cancelar</button>
+                    <button type="submit" class="btn btn-info text-white fw-bold px-4" id="btn_submit_estorno_rapido">
+                        <i class="bi bi-arrow-return-left me-1"></i> Confirmar Estorno e Gerar Termo PDF
+                    </button>
+                </div>
+            </form>
         </div>
     </div>
 </div>
@@ -949,6 +1256,7 @@ document.getElementById('form_saida_estoque')?.addEventListener('submit', functi
 
     // Data Retroativa: Exigir Justificativa
     if (dataSaidaVal < hojeStr && !inputJustificativaHidden.value.trim()) {
+        origemModalRetroativa = 'saida';
         const partesData = dataSaidaVal.split('-');
         const dataFormatada = `${partesData[2]}/${partesData[1]}/${partesData[0]}`;
         document.getElementById('txt_data_retroativa_exibida').innerText = dataFormatada;
@@ -1010,6 +1318,8 @@ function submeterSaidaEstoqueAjax(form) {
     });
 }
 
+let origemModalRetroativa = 'saida'; // 'saida' ou 'estorno'
+
 // Ação do Botão Confirmar no Modal de Justificativa Retroativa
 document.getElementById('btn_confirmar_retroativa')?.addEventListener('click', function() {
     const txtJustificativa = document.getElementById('txt_justificativa_modal').value.trim();
@@ -1021,16 +1331,408 @@ document.getElementById('btn_confirmar_retroativa')?.addEventListener('click', f
     }
 
     erroDiv.style.display = 'none';
-    document.getElementById('justificativa_retroativa').value = txtJustificativa;
-    
     const modalEl = document.getElementById('modalJustificativaRetroativa');
     const modalInstance = bootstrap.Modal.getInstance(modalEl);
     if (modalInstance) modalInstance.hide();
 
-    const form = document.getElementById('form_saida_estoque');
-    if (form) {
-        submeterSaidaEstoqueAjax(form);
+    if (origemModalRetroativa === 'estorno') {
+        document.getElementById('justificativa_retroativa_estorno').value = txtJustificativa;
+        const formEst = document.getElementById('form_estorno_estoque');
+        if (formEst) submeterEstornoEstoqueAjax(formEst, 'btn_submit_estorno');
+    } else {
+        document.getElementById('justificativa_retroativa').value = txtJustificativa;
+        const form = document.getElementById('form_saida_estoque');
+        if (form) submeterSaidaEstoqueAjax(form);
     }
+});
+
+// =====================================================================
+// LÓGICA COMPLETA DA ABA DE ESTORNO DE ESCOLA (+ DEVOLUÇÃO)
+// =====================================================================
+let saldosEnviadosEscolaAtual = {};
+let extratoItensCache = {};
+
+function escapeHtmlSafe(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+function obterHojeLocalIso() {
+    const hoje = new Date();
+    const ano = hoje.getFullYear();
+    const mes = String(hoje.getMonth() + 1).padStart(2, '0');
+    const dia = String(hoje.getDate()).padStart(2, '0');
+    return `${ano}-${mes}-${dia}`;
+}
+
+function preencherDataHojeEstorno() {
+    const field = document.getElementById('data_estorno');
+    if (field && !field.value) {
+        field.value = "{{ data_hoje or '' }}" || obterHojeLocalIso();
+    }
+}
+document.addEventListener('DOMContentLoaded', preencherDataHojeEstorno);
+document.getElementById('estorno-tab')?.addEventListener('shown.bs.tab', preencherDataHojeEstorno);
+
+function carregarSaldosEnviadosEscola() {
+    const selEscola = document.getElementById('estorno_escola_id');
+    const statusDiv = document.getElementById('status_saldos_escola_estorno');
+    saldosEnviadosEscolaAtual = {};
+
+    if (!selEscola || !selEscola.value) {
+        if (statusDiv) statusDiv.innerHTML = 'Selecione a escola para carregar o histórico de itens enviados.';
+        atualizarTodasLinhasEstorno();
+        return;
+    }
+
+    if (statusDiv) {
+        statusDiv.innerHTML = '<span class="spinner-border spinner-border-sm text-info me-1"></span>Consultando histórico enviado para esta escola...';
+    }
+
+    fetch(`/merenda/estoque/escola/${selEscola.value}/saldo-enviado`)
+        .then(r => r.json())
+        .then(data => {
+            if (data.success && data.saldos) {
+                saldosEnviadosEscolaAtual = data.saldos;
+                const qtdProds = Object.keys(data.saldos).filter(k => (data.saldos[k].saldo_disponivel || 0) > 0).length;
+                if (statusDiv) {
+                    statusDiv.innerHTML = qtdProds > 0
+                        ? `<span class="text-info fw-semibold"><i class="bi bi-check-circle me-1"></i>${qtdProds} produto(s) com saldo líquido enviado a esta escola.</span>`
+                        : `<span class="text-warning fw-semibold"><i class="bi bi-exclamation-circle me-1"></i>Nenhum envio registrado no sistema para esta escola (use a exceção de saldo anterior se aplicável).</span>`;
+                }
+            }
+            atualizarTodasLinhasEstorno();
+        })
+        .catch(() => {
+            if (statusDiv) statusDiv.innerHTML = '<span class="text-danger">Falha ao consultar histórico da escola.</span>';
+            atualizarTodasLinhasEstorno();
+        });
+}
+
+function atualizarTodasLinhasEstorno() {
+    const linhas = document.querySelectorAll('#container_linhas_estorno .linha-estorno');
+    linhas.forEach(tr => {
+        const sel = tr.querySelector('.select-produto-estorno');
+        if (sel) atualizarCalcEstornoLinha(sel);
+    });
+    atualizarResumoGeralEstorno();
+}
+
+function atualizarCalcEstornoLinha(el) {
+    const tr = el.closest('tr');
+    if (!tr) return;
+
+    const selProd = tr.querySelector('.select-produto-estorno');
+    const selTipo = tr.querySelector('.select-unidade-estorno');
+    const inputQtd = tr.querySelector('.input-qtd-estorno');
+    const feedbackDiv = tr.querySelector('.feedback-estorno-linha');
+    const permitirAntigo = document.getElementById('permitir_saldo_anterior')?.checked || false;
+    const escolaSelecionada = !!document.getElementById('estorno_escola_id')?.value;
+
+    const opt = selProd.options[selProd.selectedIndex];
+    const qtd = parseFloat(inputQtd.value) || 0;
+
+    if (selProd.value && opt && opt.value) {
+        const saldoAtual = parseFloat(opt.dataset.saldo) || 0;
+        const fator = parseFloat(opt.dataset.fator) || 1;
+        const unidConsumo = opt.dataset.unidadeConsumo || 'UNID';
+        const tipo = selTipo.value;
+        const infoEnvio = saldosEnviadosEscolaAtual[selProd.value] || { enviado: 0, estornado: 0, saldo_disponivel: 0 };
+        const saldoEnviadoDisp = parseFloat(infoEnvio.saldo_disponivel) || 0;
+
+        const totalReincorp = (tipo === 'master' && fator > 1) ? (qtd * fator) : qtd;
+        const novoSaldoCentral = saldoAtual + totalReincorp;
+
+        if (qtd > 0) {
+            if (escolaSelecionada && !permitirAntigo && totalReincorp > saldoEnviadoDisp + 0.0001) {
+                tr.classList.add('table-warning');
+                feedbackDiv.className = 'feedback-estorno-linha small mt-1 text-danger fw-bold';
+                feedbackDiv.innerHTML = `⚠️ Supera saldo enviado à escola (${saldoEnviadoDisp.toFixed(2)} ${unidConsumo})! Estorno: +${totalReincorp.toFixed(2)} ${unidConsumo}`;
+            } else {
+                tr.classList.remove('table-warning');
+                feedbackDiv.className = 'feedback-estorno-linha small mt-1 text-success fw-bold';
+                const extraEnv = escolaSelecionada ? ` | Saldo c/ escola: ${saldoEnviadoDisp.toFixed(2)} ${unidConsumo}` : '';
+                feedbackDiv.innerHTML = `✓ Retorna +${totalReincorp.toFixed(2)} ${unidConsumo} (Novo estoque: ${novoSaldoCentral.toFixed(2)} ${unidConsumo})${extraEnv}`;
+            }
+        } else {
+            tr.classList.remove('table-warning');
+            feedbackDiv.className = 'feedback-estorno-linha small mt-1 text-muted';
+            feedbackDiv.innerHTML = escolaSelecionada
+                ? `Saldo líquido enviado p/ esta escola: <strong>${saldoEnviadoDisp.toFixed(2)} ${unidConsumo}</strong>`
+                : `Estoque central atual: ${saldoAtual.toFixed(2)} ${unidConsumo}`;
+        }
+    } else {
+        tr.classList.remove('table-warning');
+        feedbackDiv.innerHTML = '';
+    }
+
+    atualizarResumoGeralEstorno();
+}
+
+function atualizarResumoGeralEstorno() {
+    const linhas = document.querySelectorAll('#container_linhas_estorno .linha-estorno');
+    const feedbackGeral = document.getElementById('feedback_estorno_geral');
+    const textoGeral = document.getElementById('feedback_estorno_geral_texto');
+    const btnSubmit = document.getElementById('btn_submit_estorno');
+    const permitirAntigo = document.getElementById('permitir_saldo_anterior')?.checked || false;
+    const escolaSelecionada = !!document.getElementById('estorno_escola_id')?.value;
+
+    let totalItens = 0;
+    let haExcesso = false;
+    const somaPorProd = {};
+
+    linhas.forEach(tr => {
+        const selProd = tr.querySelector('.select-produto-estorno');
+        const inputQtd = tr.querySelector('.input-qtd-estorno');
+        const selTipo = tr.querySelector('.select-unidade-estorno');
+        const opt = selProd.options[selProd.selectedIndex];
+        const qtd = parseFloat(inputQtd.value) || 0;
+
+        if (selProd.value && qtd > 0 && opt && opt.value) {
+            totalItens++;
+            const fator = parseFloat(opt.dataset.fator) || 1;
+            const totalReincorp = (selTipo.value === 'master' && fator > 1) ? (qtd * fator) : qtd;
+            somaPorProd[selProd.value] = (somaPorProd[selProd.value] || 0) + totalReincorp;
+        }
+    });
+
+    if (escolaSelecionada && !permitirAntigo) {
+        Object.keys(somaPorProd).forEach(pid => {
+            const disp = parseFloat((saldosEnviadosEscolaAtual[pid] || {}).saldo_disponivel) || 0;
+            if (somaPorProd[pid] > disp + 0.0001) haExcesso = true;
+        });
+    }
+
+    if (totalItens > 0) {
+        feedbackGeral.style.display = 'flex';
+        if (haExcesso) {
+            feedbackGeral.className = 'alert alert-warning d-flex align-items-center shadow-sm';
+            textoGeral.innerHTML = '⚠️ <strong>ATENÇÃO:</strong> Há item(ns) com quantidade superior ao saldo líquido enviado para esta escola no sistema. Ajuste a quantidade ou marque a exceção de saldo anterior ao sistema com observação.';
+            if (btnSubmit) btnSubmit.disabled = true;
+        } else {
+            feedbackGeral.className = 'alert alert-success d-flex align-items-center shadow-sm';
+            textoGeral.innerHTML = `Tudo pronto! Serão reincorporados <strong>${totalItens} item(ns)</strong> de volta ao estoque central da Merenda Escolar.`;
+            if (btnSubmit) btnSubmit.disabled = false;
+        }
+    } else {
+        feedbackGeral.style.display = 'none';
+        if (btnSubmit) btnSubmit.disabled = false;
+    }
+
+    document.querySelectorAll('.btn-remove-linha-estorno').forEach(btn => {
+        btn.style.display = (linhas.length > 1) ? 'inline-block' : 'none';
+    });
+}
+
+document.getElementById('btn_add_linha_estorno')?.addEventListener('click', function() {
+    const container = document.getElementById('container_linhas_estorno');
+    const primeiraLinha = container.querySelector('.linha-estorno');
+    if (!container || !primeiraLinha) return;
+
+    const novaLinha = primeiraLinha.cloneNode(true);
+    novaLinha.classList.remove('table-warning');
+    novaLinha.querySelector('.select-produto-estorno').selectedIndex = 0;
+    novaLinha.querySelector('.select-unidade-estorno').selectedIndex = 0;
+    novaLinha.querySelector('.input-qtd-estorno').value = '';
+    novaLinha.querySelector('.input-lote-estorno').value = '';
+    novaLinha.querySelector('.input-validade-estorno').value = '';
+    novaLinha.querySelector('.feedback-estorno-linha').innerHTML = '';
+
+    container.appendChild(novaLinha);
+    atualizarResumoGeralEstorno();
+});
+
+function removerLinhaEstorno(btn) {
+    const container = document.getElementById('container_linhas_estorno');
+    if (container.querySelectorAll('.linha-estorno').length > 1) {
+        btn.closest('tr').remove();
+        atualizarResumoGeralEstorno();
+    }
+}
+
+document.getElementById('form_estorno_estoque')?.addEventListener('submit', function(e) {
+    e.preventDefault();
+    const form = this;
+    const selEscola = document.getElementById('estorno_escola_id');
+    const selMotivo = document.getElementById('estorno_motivo');
+    const fieldData = document.getElementById('data_estorno');
+    const chkSanitaria = document.getElementById('conferencia_sanitaria_estorno');
+    const inputJustHidden = document.getElementById('justificativa_retroativa_estorno');
+
+    if (!selEscola || !selEscola.value) {
+        alert('⚠️ Selecione a Escola de Origem do estorno.');
+        selEscola?.focus();
+        return false;
+    }
+    if (!selMotivo || !selMotivo.value) {
+        alert('⚠️ Selecione o Motivo da Devolução.');
+        selMotivo?.focus();
+        return false;
+    }
+    if (!chkSanitaria || !chkSanitaria.checked) {
+        alert('⚠️ Confirme a conferência sanitária dos produtos devolvidos.');
+        chkSanitaria?.focus();
+        return false;
+    }
+
+    const linhas = form.querySelectorAll('#container_linhas_estorno .linha-estorno');
+    let itensValidos = 0;
+    linhas.forEach(tr => {
+        const p = tr.querySelector('.select-produto-estorno');
+        const q = tr.querySelector('.input-qtd-estorno');
+        if (p && p.value && q && parseFloat(q.value) > 0) {
+            itensValidos++;
+        } else if (linhas.length > 1) {
+            tr.remove();
+        }
+    });
+
+    if (itensValidos === 0) {
+        alert('⚠️ Selecione pelo menos 1 alimento e informe uma quantidade maior que zero.');
+        return false;
+    }
+
+    const dataVal = fieldData?.value || '';
+    const hojeStr = "{{ data_hoje or '' }}" || obterHojeLocalIso();
+    if (!dataVal) {
+        alert('⚠️ Informe a Data do Estorno.');
+        return false;
+    }
+    if (dataVal > hojeStr) {
+        const p = dataVal.split('-');
+        document.getElementById('txt_data_futura_exibida').innerText = `${p[2]}/${p[1]}/${p[0]}`;
+        new bootstrap.Modal(document.getElementById('modalDataFutura')).show();
+        return false;
+    }
+    if (dataVal < hojeStr && !inputJustHidden.value.trim()) {
+        origemModalRetroativa = 'estorno';
+        const p = dataVal.split('-');
+        document.getElementById('txt_data_retroativa_exibida').innerText = `${p[2]}/${p[1]}/${p[0]}`;
+        document.getElementById('txt_justificativa_modal').value = '';
+        document.getElementById('erro_justificativa_modal').style.display = 'none';
+        new bootstrap.Modal(document.getElementById('modalJustificativaRetroativa')).show();
+        return false;
+    }
+
+    submeterEstornoEstoqueAjax(form, 'btn_submit_estorno');
+});
+
+function submeterEstornoEstoqueAjax(form, btnId) {
+    const btnSubmit = document.getElementById(btnId);
+    const textoOriginal = btnSubmit ? btnSubmit.innerHTML : '';
+    if (btnSubmit) {
+        btnSubmit.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status"></span> Processando Estorno...';
+        btnSubmit.disabled = true;
+    }
+
+    const formData = new FormData(form);
+    fetch(form.action, {
+        method: 'POST',
+        body: formData,
+        headers: { 'X-Requested-With': 'XMLHttpRequest' }
+    })
+    .then(response => {
+        if (!response.ok) {
+            return response.json().then(err => { throw new Error(err.error || 'Erro ao processar estorno.'); });
+        }
+        return response.json();
+    })
+    .then(data => {
+        if (data.success) {
+            if (data.pdf_url) {
+                window.open(data.pdf_url, '_blank');
+            }
+            alert('✓ ' + data.message + '\n\nO Termo de Estorno em PDF foi gerado.');
+            window.location.reload();
+        } else {
+            throw new Error(data.error || 'Erro ao registrar estorno.');
+        }
+    })
+    .catch(err => {
+        alert('⚠️ ' + err.message);
+        if (btnSubmit) {
+            btnSubmit.innerHTML = textoOriginal;
+            btnSubmit.disabled = false;
+        }
+    });
+}
+
+// =====================================================================
+// MODAL DE ESTORNO RÁPIDO (A PARTIR DE UMA SAÍDA NO EXTRATO)
+// =====================================================================
+let estornoRapidoContexto = null;
+
+function abrirModalEstornoRapido(movId) {
+    const mov = extratoItensCache[movId];
+    if (!mov) {
+        alert('Registro não encontrado. Recarregue o extrato e tente novamente.');
+        return;
+    }
+    estornoRapidoContexto = mov;
+
+    document.getElementById('estorno_rapido_movimento_id').value = mov.id;
+    document.getElementById('estorno_rapido_escola_id').value = mov.escola_id || '';
+    document.getElementById('estorno_rapido_produto_id').value = mov.produto_id || '';
+    document.getElementById('estorno_rapido_escola_nome').innerText = mov.escola_nome || '--';
+    document.getElementById('estorno_rapido_produto_nome').innerText = mov.produto_nome || '--';
+    document.getElementById('estorno_rapido_qtd_orig').innerText = `${mov.quantidade_fmt} ${mov.unidade_consumo}`;
+    document.getElementById('estorno_rapido_qtd_ja').innerText = `${Number(mov.qtd_ja_estornada || 0).toFixed(2)} ${mov.unidade_consumo}`;
+    document.getElementById('estorno_rapido_qtd_disp').innerText = `${Number(mov.qtd_restante_estorno || 0).toFixed(2)} ${mov.unidade_consumo}`;
+
+    document.getElementById('estorno_rapido_tipo_unidade').value = 'base';
+    document.getElementById('estorno_rapido_quantidade').value = Number(mov.qtd_restante_estorno || 0).toFixed(2);
+    document.getElementById('estorno_rapido_data').value = "{{ data_hoje or '' }}" || obterHojeLocalIso();
+    document.getElementById('estorno_rapido_motivo').selectedIndex = 0;
+    document.getElementById('estorno_rapido_responsavel').value = '';
+    document.getElementById('estorno_rapido_lote').value = mov.lote || '';
+    document.getElementById('estorno_rapido_validade').value = '';
+    document.getElementById('estorno_rapido_just_retro').value = '';
+    document.getElementById('estorno_rapido_obs').value = '';
+    document.getElementById('estorno_rapido_conferencia').checked = false;
+
+    atualizarFeedbackEstornoRapido();
+    new bootstrap.Modal(document.getElementById('modalEstornoRapido')).show();
+}
+
+function atualizarFeedbackEstornoRapido() {
+    const fb = document.getElementById('estorno_rapido_feedback');
+    const btn = document.getElementById('btn_submit_estorno_rapido');
+    if (!estornoRapidoContexto || !fb) return;
+
+    const qtd = parseFloat(document.getElementById('estorno_rapido_quantidade')?.value) || 0;
+    const tipo = document.getElementById('estorno_rapido_tipo_unidade')?.value || 'base';
+    const fator = parseFloat(estornoRapidoContexto.fator_conversao) || 1;
+    const unid = estornoRapidoContexto.unidade_consumo || 'UNID';
+    const maxDisp = parseFloat(estornoRapidoContexto.qtd_restante_estorno) || 0;
+    const totalBase = (tipo === 'master' && fator > 1) ? (qtd * fator) : qtd;
+
+    if (qtd <= 0) {
+        fb.style.display = 'none';
+        if (btn) btn.disabled = false;
+        return;
+    }
+
+    fb.style.display = 'block';
+    if (totalBase > maxDisp + 0.0001) {
+        fb.className = 'alert alert-danger py-2 px-3 small mb-3 fw-bold';
+        fb.innerHTML = `⚠️ Quantidade (${totalBase.toFixed(2)} ${unid}) excede o saldo disponível desta saída (${maxDisp.toFixed(2)} ${unid}).`;
+        if (btn) btn.disabled = true;
+    } else {
+        const tipoEst = Math.abs(totalBase - maxDisp) < 0.001 ? 'Estorno Total' : 'Estorno Parcial';
+        fb.className = 'alert alert-success py-2 px-3 small mb-3 fw-bold';
+        fb.innerHTML = `✓ ${tipoEst}: serão devolvidos +${totalBase.toFixed(2)} ${unid} ao estoque central da Merenda Escolar.`;
+        if (btn) btn.disabled = false;
+    }
+}
+
+document.getElementById('form_estorno_rapido')?.addEventListener('submit', function(e) {
+    e.preventDefault();
+    submeterEstornoEstoqueAjax(this, 'btn_submit_estorno_rapido');
 });
 
 // FILTROS DE PESQUISA RÁPIDA
@@ -1117,7 +1819,10 @@ function renderizarTabelaExtrato(items) {
     }
 
     let html = '';
+    extratoItensCache = {};
     items.forEach(mov => {
+        extratoItensCache[mov.id] = mov;
+
         let badgeTipo = '';
         let qtdColor = 'text-danger';
         let sinal = '-';
@@ -1128,8 +1833,16 @@ function renderizarTabelaExtrato(items) {
             qtdColor = 'text-success';
             sinal = '+';
             iconQtd = '<i class="bi bi-plus-circle-fill me-1"></i>';
-        } else if (mov.tipo === 'Saída Escola') {
+        } else if (mov.tipo === 'Estorno Escola') {
+            badgeTipo = `<span class="badge bg-info-subtle text-info border border-info"><i class="bi bi-arrow-return-left me-1"></i> Estorno Escola</span>`;
+            qtdColor = 'text-info';
+            sinal = '+';
+            iconQtd = '<i class="bi bi-plus-circle-fill me-1"></i>';
+        } else if (mov.tipo === 'Saída Escola' || mov.tipo === 'Saída') {
             badgeTipo = `<span class="badge bg-primary-subtle text-primary border border-primary"><i class="bi bi-building me-1"></i> Escola</span>`;
+            if (mov.qtd_ja_estornada && mov.qtd_ja_estornada > 0) {
+                badgeTipo += `<div class="mt-1"><span class="badge bg-info-subtle text-info border border-info" style="font-size:0.68rem;">Estornado: ${Number(mov.qtd_ja_estornada).toFixed(2)}</span></div>`;
+            }
             qtdColor = 'text-danger';
             sinal = '-';
             iconQtd = '<i class="bi bi-dash-circle-fill me-1"></i>';
@@ -1139,43 +1852,59 @@ function renderizarTabelaExtrato(items) {
             sinal = '-';
             iconQtd = '<i class="bi bi-dash-circle-fill me-1"></i>';
         } else {
-            badgeTipo = `<span class="badge bg-secondary-subtle text-secondary border border-secondary"><i class="bi bi-sliders me-1"></i> ${mov.tipo || 'Ajuste'}</span>`;
+            badgeTipo = `<span class="badge bg-secondary-subtle text-secondary border border-secondary"><i class="bi bi-sliders me-1"></i> ${escapeHtmlSafe(mov.tipo || 'Ajuste')}</span>`;
             qtdColor = 'text-danger';
             sinal = '-';
             iconQtd = '<i class="bi bi-dash-circle-fill me-1"></i>';
         }
 
         let qtdEmb = mov.quantidade_embalagem_fmt 
-            ? `<span class="badge bg-light text-dark border">${mov.quantidade_embalagem_fmt} ${mov.unidade_movimento}</span>` 
+            ? `<span class="badge bg-light text-dark border">${mov.quantidade_embalagem_fmt} ${escapeHtmlSafe(mov.unidade_movimento)}</span>` 
             : `<span class="text-muted small">--</span>`;
 
         let destinoFornecedor = '';
         if (mov.escola_nome) {
-            destinoFornecedor = `<strong class="text-primary"><i class="bi bi-building me-1"></i>${mov.escola_nome}</strong>`;
+            const corEsc = mov.tipo === 'Estorno Escola' ? 'text-info' : 'text-primary';
+            destinoFornecedor = `<strong class="${corEsc}"><i class="bi bi-building me-1"></i>${escapeHtmlSafe(mov.escola_nome)}</strong>`;
+            if (mov.tipo === 'Estorno Escola' && mov.motivo_estorno) {
+                destinoFornecedor += `<div class="text-muted" style="font-size: 0.75rem;"><i class="bi bi-chat-left-text me-1"></i>${escapeHtmlSafe(mov.motivo_estorno)}</div>`;
+            }
         } else if (mov.fornecedor) {
-            destinoFornecedor = `<span class="text-secondary"><i class="bi bi-truck me-1"></i>${mov.fornecedor}</span>`;
+            destinoFornecedor = `<span class="text-secondary"><i class="bi bi-truck me-1"></i>${escapeHtmlSafe(mov.fornecedor)}</span>`;
         } else {
-            destinoFornecedor = `<span class="text-muted small">${mov.observacao || '--'}</span>`;
+            destinoFornecedor = `<span class="text-muted small">${escapeHtmlSafe(mov.observacao || '--')}</span>`;
         }
 
-        let pdfBtn = mov.pdf_url 
-            ? `<a href="${mov.pdf_url}" target="_blank" class="btn btn-sm btn-outline-danger shadow-sm py-0 px-2" title="Imprimir Termo de Entrega"><i class="bi bi-file-pdf-fill"></i> PDF</a>`
-            : `<span class="text-muted small">--</span>`;
+        let acoesHtml = '<div class="d-flex justify-content-center gap-1 flex-wrap">';
+        if (mov.pdf_url) {
+            if (mov.tipo === 'Estorno Escola') {
+                acoesHtml += `<a href="${mov.pdf_url}" target="_blank" class="btn btn-sm btn-outline-info shadow-sm py-0 px-2" title="Imprimir Termo de Estorno"><i class="bi bi-file-pdf-fill"></i> Termo</a>`;
+            } else {
+                acoesHtml += `<a href="${mov.pdf_url}" target="_blank" class="btn btn-sm btn-outline-danger shadow-sm py-0 px-2" title="Imprimir Termo de Entrega"><i class="bi bi-file-pdf-fill"></i> PDF</a>`;
+            }
+        }
+        if (mov.pode_estornar) {
+            acoesHtml += `<button type="button" class="btn btn-sm btn-outline-info shadow-sm py-0 px-2 fw-semibold" onclick="abrirModalEstornoRapido(${mov.id})" title="Estornar parcial ou total esta saída para o estoque"><i class="bi bi-arrow-return-left"></i> Estornar</button>`;
+        }
+        if (!mov.pdf_url && !mov.pode_estornar) {
+            acoesHtml += `<span class="text-muted small">--</span>`;
+        }
+        acoesHtml += '</div>';
 
         html += `
             <tr>
                 <td class="small fw-semibold text-dark">${mov.data_movimento_str}</td>
                 <td>${badgeTipo}</td>
-                <td class="fw-bold text-dark">${mov.produto_nome}</td>
+                <td class="fw-bold text-dark">${escapeHtmlSafe(mov.produto_nome)}</td>
                 <td>${qtdEmb}</td>
                 <td>
                     <span class="fw-bold ${qtdColor} fs-6">
-                        ${iconQtd}${sinal}${mov.quantidade_fmt} ${mov.unidade_consumo}
+                        ${iconQtd}${sinal}${mov.quantidade_fmt} ${escapeHtmlSafe(mov.unidade_consumo)}
                     </span>
                 </td>
                 <td class="small">${destinoFornecedor}</td>
-                <td class="small text-muted">${mov.usuario_responsavel || 'Sistema'}</td>
-                <td class="text-center">${pdfBtn}</td>
+                <td class="small text-muted">${escapeHtmlSafe(mov.usuario_responsavel || 'Sistema')}</td>
+                <td class="text-center">${acoesHtml}</td>
             </tr>
         `;
     });
@@ -1188,10 +1917,12 @@ function renderizarResumoExtrato(summary) {
     const elTotal = document.getElementById('summary_total_reg');
     const elEntradas = document.getElementById('summary_total_entradas');
     const elSaidas = document.getElementById('summary_total_saidas');
+    const elEstornos = document.getElementById('summary_total_estornos');
 
     if (elTotal) elTotal.innerText = summary.total_registros || 0;
     if (elEntradas) elEntradas.innerText = summary.total_entradas || 0;
     if (elSaidas) elSaidas.innerText = summary.total_saidas || 0;
+    if (elEstornos) elEstornos.innerText = summary.total_estornos || 0;
 }
 
 function renderizarPaginacaoExtrato(pag) {

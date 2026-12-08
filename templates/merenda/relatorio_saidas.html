@@ -47,9 +47,38 @@
     </div>
 
     {% if escola_selecionada_id %}
+    {% if resumo_escola %}
+    <div class="row g-3 mb-4">
+        <div class="col-md-4">
+            <div class="card border-0 shadow-sm border-start border-danger border-4 h-100">
+                <div class="card-body py-3">
+                    <span class="text-muted small fw-bold text-uppercase">Total Enviado à Escola</span>
+                    <h4 class="fw-bold text-danger mb-0 mt-1">{{ "%.2f"|format(resumo_escola.total_enviado) }} <small class="fs-6 text-muted">({{ resumo_escola.qtd_saidas }} saída(s))</small></h4>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="card border-0 shadow-sm border-start border-info border-4 h-100">
+                <div class="card-body py-3">
+                    <span class="text-muted small fw-bold text-uppercase">Total Estornado ao Estoque</span>
+                    <h4 class="fw-bold text-info mb-0 mt-1">+ {{ "%.2f"|format(resumo_escola.total_estornado) }} <small class="fs-6 text-muted">({{ resumo_escola.qtd_estornos }} estorno(s))</small></h4>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="card border-0 shadow-sm border-start border-primary border-4 h-100">
+                <div class="card-body py-3">
+                    <span class="text-muted small fw-bold text-uppercase">Volume Líquido Efetivo</span>
+                    <h4 class="fw-bold text-primary mb-0 mt-1">{{ "%.2f"|format(resumo_escola.total_liquido) }} <small class="fs-6 text-muted">UN/KG/L</small></h4>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
     <div class="card shadow-sm border-0">
         <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
-            <h5 class="m-0 fw-bold text-dark"><i class="bi bi-list-check me-2 text-primary"></i>Entregas Encontradas</h5>
+            <h5 class="m-0 fw-bold text-dark"><i class="bi bi-list-check me-2 text-primary"></i>Entregas e Estornos Encontrados</h5>
             <a href="{{ url_for('merenda.relatorio_saidas', escola_id=escola_selecionada_id, data_inicio=data_inicio, data_fim=data_fim, gerar_pdf=1) }}" class="btn btn-danger fw-bold" target="_blank">
                 <i class="bi bi-file-pdf me-1"></i> Gerar PDF Timbrado
             </a>
@@ -60,18 +89,27 @@
                 <table class="table table-hover align-middle mb-0">
                     <thead class="table-light">
                         <tr>
-                            <th>Data/Hora da Saída</th>
+                            <th>Data/Hora</th>
+                            <th>Tipo</th>
                             <th>Produto</th>
                             <th>Qtd Lançada</th>
-                            <th>Baixa Real (Estoque)</th>
-                            <th>Responsável</th>
-                            <th class="text-center">Recibo PDF</th>
+                            <th>Movimentação Real</th>
+                            <th>Responsável / Motivo</th>
+                            <th class="text-center">Documento PDF</th>
                         </tr>
                     </thead>
                     <tbody>
                         {% for r in resultados %}
-                        <tr>
+                        {% set eh_estorno = (r.tipo == 'Estorno Escola') %}
+                        <tr class="{{ 'table-info bg-opacity-10' if eh_estorno else '' }}">
                             <td class="small">{{ r.data_movimento.strftime('%d/%m/%Y %H:%M') }}</td>
+                            <td>
+                                {% if eh_estorno %}
+                                    <span class="badge bg-info-subtle text-info border border-info"><i class="bi bi-arrow-return-left me-1"></i>Estorno Escola</span>
+                                {% else %}
+                                    <span class="badge bg-primary-subtle text-primary border border-primary"><i class="bi bi-truck me-1"></i>Saída Escola</span>
+                                {% endif %}
+                            </td>
                             <td class="fw-bold text-dark">{{ r.nome }}</td>
                             <td>
                                 {% if r.quantidade_embalagem %}
@@ -82,13 +120,22 @@
                                     <span class="text-muted">--</span>
                                 {% endif %}
                             </td>
-                            <td class="fw-bold text-danger">
-                                - {{ "%.2f"|format(r.quantidade) }} {{ r.unidade_consumo or 'UNID' }}
+                            <td class="fw-bold {{ 'text-success' if eh_estorno else 'text-danger' }}">
+                                {% if eh_estorno %}
+                                    + {{ "%.2f"|format(r.quantidade) }} {{ r.unidade_consumo or 'UNID' }}
+                                {% else %}
+                                    - {{ "%.2f"|format(r.quantidade) }} {{ r.unidade_consumo or 'UNID' }}
+                                {% endif %}
                             </td>
-                            <td class="small text-muted">{{ r.usuario_responsavel or 'Sistema' }}</td>
+                            <td class="small text-muted">
+                                <div>{{ r.usuario_responsavel or 'Sistema' }}</div>
+                                {% if eh_estorno and r.motivo_estorno %}
+                                    <span class="text-info fw-semibold"><i class="bi bi-chat-left-text me-1"></i>{{ r.motivo_estorno }}</span>
+                                {% endif %}
+                            </td>
                             <td class="text-center">
-                                <a href="{{ url_for('merenda.pdf_recibo_saida_movimento', movimento_id=r.id) }}" target="_blank" class="btn btn-sm btn-outline-danger shadow-sm py-0 px-2" title="Imprimir Termo de Entrega">
-                                    <i class="bi bi-file-pdf-fill"></i> Recibo PDF
+                                <a href="{{ url_for('merenda.pdf_recibo_saida_movimento', movimento_id=r.id) }}" target="_blank" class="btn btn-sm {{ 'btn-outline-info' if eh_estorno else 'btn-outline-danger' }} shadow-sm py-0 px-2" title="{{ 'Imprimir Termo de Estorno' if eh_estorno else 'Imprimir Termo de Entrega' }}">
+                                    <i class="bi bi-file-pdf-fill"></i> {{ 'Termo Estorno' if eh_estorno else 'Recibo PDF' }}
                                 </a>
                             </td>
                         </tr>
@@ -99,7 +146,7 @@
             {% else %}
             <div class="p-5 text-center text-muted">
                 <i class="bi bi-inbox fs-1 d-block mb-2"></i>
-                Nenhuma saída registrada para esta escola no período selecionado.
+                Nenhuma movimentação registrada para esta escola no período selecionado.
             </div>
             {% endif %}
         </div>

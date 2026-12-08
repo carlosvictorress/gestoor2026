@@ -73,8 +73,11 @@
                     <div class="d-flex align-items-center">
                         <div class="p-3 bg-primary-subtle text-primary rounded-circle me-3"><i class="bi bi-box-seam fs-3"></i></div>
                         <div>
-                            <div class="text-muted small fw-bold text-uppercase">Volume Total Distribuído</div>
+                            <div class="text-muted small fw-bold text-uppercase">Volume Líquido Distribuído</div>
                             <div class="h3 fw-bold text-dark mb-0">{{ "%.2f"|format(total_volume_geral) }} <small class="fs-6 text-muted">UN/KG/L</small></div>
+                            {% if total_volume_estornado and total_volume_estornado > 0 %}
+                            <small class="text-info fw-semibold"><i class="bi bi-arrow-return-left me-1"></i>Abatidos {{ "%.2f"|format(total_volume_estornado) }} estornados</small>
+                            {% endif %}
                         </div>
                     </div>
                 </div>
@@ -168,7 +171,9 @@
                         <tr>
                             <th class="ps-4">Código / Item</th>
                             <th>Categoria</th>
-                            <th class="text-center">Total Distribuído (Escola)</th>
+                            <th class="text-center">Enviado</th>
+                            <th class="text-center">Estornado</th>
+                            <th class="text-center">Líquido Distribuído</th>
                             <th class="text-center">Equivalente Máster</th>
                             <th class="text-center">Operações</th>
                             <th class="text-center pe-4">Saldo em Estoque</th>
@@ -184,6 +189,18 @@
                             <td>
                                 <span class="badge bg-light text-secondary border">{{ r.categoria }}</span>
                             </td>
+                            <td class="text-center text-muted fw-semibold">
+                                {{ "%.2f"|format(r.total_enviado) }} {{ r.unidade_consumo }}
+                            </td>
+                            <td class="text-center">
+                                {% if r.total_estornado and r.total_estornado > 0 %}
+                                    <span class="badge bg-info-subtle text-info border border-info px-2 py-1">
+                                        +{{ "%.2f"|format(r.total_estornado) }} {{ r.unidade_consumo }}
+                                    </span>
+                                {% else %}
+                                    <span class="text-muted small">0.00</span>
+                                {% endif %}
+                            </td>
                             <td class="text-center fw-bold text-success fs-6">
                                 {{ "%.2f"|format(r.total_quantidade) }} {{ r.unidade_consumo }}
                             </td>
@@ -192,8 +209,11 @@
                                     {{ r.eq_master }}
                                 </span>
                             </td>
-                            <td class="text-center font-monospace">
-                                {{ r.total_saidas }} saídas
+                            <td class="text-center font-monospace small">
+                                {{ r.total_saidas }} saída(s)
+                                {% if r.total_estornos and r.total_estornos > 0 %}
+                                    <br><span class="text-info">{{ r.total_estornos }} estorno(s)</span>
+                                {% endif %}
                             </td>
                             <td class="text-center pe-4">
                                 {% if r.estoque_atual <= 0 %}

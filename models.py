@@ -761,7 +761,7 @@ class EstoqueMovimento(db.Model):
     produto_id = db.Column(
         db.Integer, db.ForeignKey("produto_merenda.id"), nullable=False
     )
-    tipo = db.Column(db.String(50), nullable=False)  # 'Entrada', 'Saída Escola', 'Perda/Avaria', 'Ajuste Saldo'
+    tipo = db.Column(db.String(50), nullable=False)  # 'Entrada', 'Saída Escola', 'Estorno Escola', 'Perda/Avaria', 'Ajuste Saldo'
     quantidade = db.Column(db.Float, nullable=False) # Quantidade convertida em Unidade Base (Consumo)
 
     # Dados da Embalagem / Conversão (Auditoria)
@@ -776,9 +776,12 @@ class EstoqueMovimento(db.Model):
     lote = db.Column(db.String(50))
     data_validade = db.Column(db.Date)
 
-    # Para Saídas e Distribuição
+    # Para Saídas, Distribuição e Estornos de Escola
     escola_id = db.Column(db.Integer, db.ForeignKey("escola.id"), nullable=True)
     solicitacao_id = db.Column(db.Integer, db.ForeignKey("solicitacao_merenda.id"), nullable=True)
+    movimento_origem_id = db.Column(db.Integer, db.ForeignKey("estoque_movimento.id"), nullable=True, index=True)
+    motivo_estorno = db.Column(db.String(150), nullable=True)
+    responsavel_escola = db.Column(db.String(150), nullable=True)
     observacao = db.Column(db.Text)
 
     # Rastreabilidade
@@ -788,6 +791,7 @@ class EstoqueMovimento(db.Model):
     produto = db.relationship("ProdutoMerenda", backref="movimentos")
     escola = db.relationship("Escola")
     solicitacao = db.relationship("SolicitacaoMerenda")
+    movimento_origem = db.relationship("EstoqueMovimento", remote_side=[id], backref="estornos_vinculados")
 
 
 class SolicitacaoMerenda(db.Model):

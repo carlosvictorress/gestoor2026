@@ -478,6 +478,33 @@ def excluir_rota(rota_id):
 # MÓDULO: MOTORISTAS CONTRATADOS DO TRANSPORTE ESCOLAR E FOLHA DE PAGAMENTO GERAL
 # ==============================================================================
 
+def _parse_valor_br(val_raw, default=0.0):
+    """Converte valor monetário em formato pt-BR (ex: '1.234,56') ou decimal ('1234.56') para float."""
+    if val_raw is None:
+        return default
+    if isinstance(val_raw, (int, float)):
+        return float(val_raw)
+    s = str(val_raw).strip()
+    if not s:
+        return default
+    if ',' in s:
+        s = s.replace('.', '').replace(',', '.')
+    try:
+        return float(s)
+    except ValueError:
+        return default
+
+
+def _xml_escape(texto):
+    """Escapa caracteres especiais XML para renderização segura no ReportLab Paragraph."""
+    return (
+        str(texto or '')
+        .replace('&', '&amp;')
+        .replace('<', '&lt;')
+        .replace('>', '&gt;')
+    )
+
+
 def gerar_pdf_folha_pagamento_geral(motoristas, folha, filepath):
     """Gera o arquivo PDF de folha de pagamento geral (terceirizado) contendo todos os motoristas cadastrados."""
     os.makedirs(os.path.dirname(filepath), exist_ok=True)
@@ -552,7 +579,7 @@ def gerar_pdf_folha_pagamento_geral(motoristas, folha, filepath):
     # TÍTULO EXATO SOLICITADO PELO USUÁRIO (SEM TIMBRE DA PREFEITURA)
     story.append(Paragraph("FOLHA DE PAGAMENTO TRANSPORTE ESCOLAR - TERCERIZADO", title_style))
     story.append(Spacer(1, 0.2*cm))
-    story.append(Paragraph(f"MÊS DE REFERÊNCIA: {folha.mes_referencia.upper()}", subtitle_style))
+    story.append(Paragraph(f"MÊS DE REFERÊNCIA: {_xml_escape((folha.mes_referencia or '').upper())}", subtitle_style))
     story.append(Spacer(1, 0.4*cm))
 
     # Banner de metadados
@@ -617,12 +644,7 @@ def gerar_pdf_folha_pagamento_geral(motoristas, folha, filepath):
             m_placa = m.get('veiculo_placa', '')
             m_obs = m.get('observacao', '') or ''
 
-        m_obs_safe = (
-            str(m_obs)
-            .replace('&', '&amp;')
-            .replace('<', '&lt;')
-            .replace('>', '&gt;')
-        )
+        m_obs_safe = _xml_escape(m_obs)
         obs_cell = (
             Paragraph(f"<b><font color='#DC2626'>{m_obs_safe}</font></b>", obs_bold_red_style)
             if m_obs_safe.strip()
@@ -632,15 +654,15 @@ def gerar_pdf_folha_pagamento_geral(motoristas, folha, filepath):
         valor_total += v
         valor_fmt = f"R$ {v:,.2f}".replace(",", "v").replace(".", ",").replace("v", ".")
         table_data.append([
-            Paragraph(m_nome, cell_bold_style),
-            Paragraph(m_cpf, cell_style),
-            Paragraph(m_rota, cell_style),
-            Paragraph(m_agencia, cell_style),
-            Paragraph(m_conta, cell_style),
-            Paragraph(m_tipo_conta, cell_style),
+            Paragraph(_xml_escape(m_nome), cell_bold_style),
+            Paragraph(_xml_escape(m_cpf), cell_style),
+            Paragraph(_xml_escape(m_rota), cell_style),
+            Paragraph(_xml_escape(m_agencia), cell_style),
+            Paragraph(_xml_escape(m_conta), cell_style),
+            Paragraph(_xml_escape(m_tipo_conta), cell_style),
             Paragraph(valor_fmt, cell_bold_style),
-            Paragraph(m_veiculo, cell_style),
-            Paragraph(m_placa, cell_style),
+            Paragraph(_xml_escape(m_veiculo), cell_style),
+            Paragraph(_xml_escape(m_placa), cell_style),
             obs_cell,
         ])
 
@@ -869,11 +891,8 @@ def gerar_folha_pagamento():
         valor_total = 0.0
 
         for m in motoristas_banco:
-            val_raw = request.form.get(f'valor_motorista_{m.id}', '').replace('.', '').replace(',', '.')
-            try:
-                v = float(val_raw)
-            except ValueError:
-                v = float(m.valor_recebe or 0.0)
+            val_raw = request.form.get(f'valor_motorista_{m.id}', '')
+            v = max(0.0, _parse_valor_br(val_raw, float(m.valor_recebe or 0.0)))
 
             obs_motorista = request.form.get(f'obs_motorista_{m.id}', '').strip()
 
@@ -924,7 +943,251 @@ def gerar_folha_pagamento():
         db.session.rollback()
         flash(f'Erro ao gerar folha de pagamento: {e}', 'danger')
 
-    return redirect(url_for('transporte.motoristas_contratados'))
+    return redirect(url_for('transporte.motoristas_contratados', tab='folhas'))
+
+
+@transporte_bp.route('/motoristas-contratados/folha/<int:id>/dados', methods=['GET'])
+@login_required
+@role_required('Combustivel', 'admin')
+def obter_dados_folha_pagamento(id):
+    """Retorna os dados salvos da folha de pagamento e os motoristas cadastrados para o modal de edição."""
+    folha = FolhaPagamentoContratado.query.get_or_404(id)
+    motoristas_cadastrados = MotoristaContratado.query.order_by(MotoristaContratado.nome.asc()).all()
+
+    itens_salvos = []
+    if folha.dados_json:
+        try:
+            parsed = json.loads(folha.dados_json)
+            if isinstance(parsed, list):
+                itens_salvos = parsed
+        except Exception:
+            itens_salvos = []
+    else:
+        # Fallback para folhas antigas sem dados_json
+        itens_salvos = [
+            {
+                'id': m.id,
+                'nome': m.nome or '',
+                'cpf': m.cpf or '',
+                'rota': m.rota or '',
+                'banco': m.banco or '',
+                'agencia': m.agencia or '',
+                'conta': m.conta or '',
+                'tipo_conta': m.tipo_conta or '',
+                'valor': float(m.valor_recebe or 0.0),
+                'veiculo': m.veiculo or '',
+                'veiculo_placa': m.veiculo_placa or '',
+                'observacao': ''
+            }
+            for m in motoristas_cadastrados
+        ]
+
+    salvos_por_id = {}
+    salvos_por_cpf = {}
+    for idx, item in enumerate(itens_salvos):
+        if not isinstance(item, dict):
+            continue
+        item_id = item.get('id')
+        if item_id is not None and str(item_id).isdigit():
+            salvos_por_id[int(item_id)] = (idx, item)
+        cpf_norm = ''.join(ch for ch in str(item.get('cpf', '') or '') if ch.isdigit())
+        if cpf_norm and cpf_norm not in salvos_por_cpf:
+            salvos_por_cpf[cpf_norm] = (idx, item)
+
+    indices_usados = set()
+    linhas = []
+    tem_diferenca_cadastro = False
+    campos_cadastrais = ['nome', 'cpf', 'rota', 'banco', 'agencia', 'conta', 'tipo_conta', 'veiculo', 'veiculo_placa']
+
+    for m in motoristas_cadastrados:
+        cadastro_dict = {
+            'id': m.id,
+            'nome': m.nome or '',
+            'cpf': m.cpf or '',
+            'rota': m.rota or '',
+            'banco': m.banco or '',
+            'agencia': m.agencia or '',
+            'conta': m.conta or '',
+            'tipo_conta': m.tipo_conta or '',
+            'veiculo': m.veiculo or '',
+            'veiculo_placa': m.veiculo_placa or '',
+            'valor_recebe': float(m.valor_recebe or 0.0),
+        }
+
+        match = salvos_por_id.get(m.id)
+        if not match:
+            cpf_m = ''.join(ch for ch in str(m.cpf or '') if ch.isdigit())
+            if cpf_m and cpf_m in salvos_por_cpf and salvos_por_cpf[cpf_m][0] not in indices_usados:
+                match = salvos_por_cpf[cpf_m]
+
+        if match:
+            idx, salvo = match
+            indices_usados.add(idx)
+            linha = {
+                'id': m.id,
+                'selecionado': True,
+                'removido': False,
+                'ativo': bool(getattr(m, 'ativo', True)),
+                'nome': salvo.get('nome', m.nome or ''),
+                'cpf': salvo.get('cpf', m.cpf or ''),
+                'rota': salvo.get('rota', m.rota or ''),
+                'banco': salvo.get('banco', m.banco or ''),
+                'agencia': salvo.get('agencia', m.agencia or ''),
+                'conta': salvo.get('conta', m.conta or ''),
+                'tipo_conta': salvo.get('tipo_conta', m.tipo_conta or ''),
+                'veiculo': salvo.get('veiculo', m.veiculo or ''),
+                'veiculo_placa': salvo.get('veiculo_placa', m.veiculo_placa or ''),
+                'valor': float(_parse_valor_br(salvo.get('valor'), float(m.valor_recebe or 0.0))),
+                'observacao': salvo.get('observacao', '') or '',
+                'cadastro_atual': cadastro_dict,
+            }
+            if any(str(linha[c] or '').strip() != str(cadastro_dict[c] or '').strip() for c in campos_cadastrais):
+                tem_diferenca_cadastro = True
+        else:
+            linha = {
+                'id': m.id,
+                'selecionado': False,
+                'removido': False,
+                'ativo': bool(getattr(m, 'ativo', True)),
+                'nome': m.nome or '',
+                'cpf': m.cpf or '',
+                'rota': m.rota or '',
+                'banco': m.banco or '',
+                'agencia': m.agencia or '',
+                'conta': m.conta or '',
+                'tipo_conta': m.tipo_conta or '',
+                'veiculo': m.veiculo or '',
+                'veiculo_placa': m.veiculo_placa or '',
+                'valor': float(m.valor_recebe or 0.0),
+                'observacao': '',
+                'cadastro_atual': cadastro_dict,
+            }
+        linhas.append(linha)
+
+    # Motoristas que estavam na folha mas foram excluídos do cadastro
+    for idx, salvo in enumerate(itens_salvos):
+        if idx in indices_usados or not isinstance(salvo, dict):
+            continue
+        linhas.append({
+            'id': salvo.get('id'),
+            'selecionado': True,
+            'removido': True,
+            'ativo': False,
+            'nome': salvo.get('nome', ''),
+            'cpf': salvo.get('cpf', ''),
+            'rota': salvo.get('rota', ''),
+            'banco': salvo.get('banco', ''),
+            'agencia': salvo.get('agencia', ''),
+            'conta': salvo.get('conta', ''),
+            'tipo_conta': salvo.get('tipo_conta', ''),
+            'veiculo': salvo.get('veiculo', ''),
+            'veiculo_placa': salvo.get('veiculo_placa', ''),
+            'valor': float(_parse_valor_br(salvo.get('valor'), 0.0)),
+            'observacao': salvo.get('observacao', '') or '',
+            'cadastro_atual': None,
+        })
+
+    linhas.sort(key=lambda x: (x['nome'] or '').lower())
+
+    return jsonify({
+        'id': folha.id,
+        'mes_referencia': folha.mes_referencia or '',
+        'codigo_autenticacao': folha.codigo_autenticacao or f'AUT-{folha.id}',
+        'data_emissao': folha.data_emissao.strftime('%d/%m/%Y %H:%M') if folha.data_emissao else '',
+        'tem_diferenca_cadastro': tem_diferenca_cadastro,
+        'linhas': linhas
+    })
+
+
+@transporte_bp.route('/motoristas-contratados/folha/<int:id>/editar', methods=['POST'])
+@login_required
+@role_required('Combustivel', 'admin')
+def editar_folha_pagamento(id):
+    """Atualiza uma folha de pagamento já gerada e regera o arquivo PDF."""
+    try:
+        folha = FolhaPagamentoContratado.query.get_or_404(id)
+        mes_referencia = request.form.get('mes_referencia', '').strip() or folha.mes_referencia
+        itens_json_raw = request.form.get('itens_json', '').strip()
+
+        if not itens_json_raw:
+            flash('Selecione pelo menos um motorista para salvar a folha de pagamento.', 'warning')
+            return redirect(url_for('transporte.motoristas_contratados', tab='folhas'))
+
+        try:
+            itens_raw = json.loads(itens_json_raw)
+        except Exception:
+            flash('Dados inválidos enviados para edição da folha de pagamento.', 'danger')
+            return redirect(url_for('transporte.motoristas_contratados', tab='folhas'))
+
+        if not isinstance(itens_raw, list) or len(itens_raw) == 0:
+            flash('Selecione pelo menos um motorista para salvar a folha de pagamento.', 'warning')
+            return redirect(url_for('transporte.motoristas_contratados', tab='folhas'))
+
+        itens_dados = []
+        valor_total = 0.0
+
+        for item in itens_raw:
+            if not isinstance(item, dict):
+                continue
+            v = max(0.0, _parse_valor_br(item.get('valor', 0.0), 0.0))
+            valor_total += v
+            raw_id = item.get('id')
+            item_id = int(raw_id) if raw_id is not None and str(raw_id).isdigit() else None
+
+            itens_dados.append({
+                'id': item_id,
+                'nome': str(item.get('nome', '') or '').strip(),
+                'cpf': str(item.get('cpf', '') or '').strip(),
+                'rota': str(item.get('rota', '') or '').strip(),
+                'banco': str(item.get('banco', '') or '').strip(),
+                'agencia': str(item.get('agencia', '') or '').strip(),
+                'conta': str(item.get('conta', '') or '').strip(),
+                'tipo_conta': str(item.get('tipo_conta', '') or '').strip(),
+                'valor': v,
+                'veiculo': str(item.get('veiculo', '') or '').strip(),
+                'veiculo_placa': str(item.get('veiculo_placa', '') or '').strip().upper(),
+                'observacao': str(item.get('observacao', '') or '').strip(),
+            })
+
+        if not itens_dados:
+            flash('Selecione pelo menos um motorista para salvar a folha de pagamento.', 'warning')
+            return redirect(url_for('transporte.motoristas_contratados', tab='folhas'))
+
+        itens_dados.sort(key=lambda x: x['nome'].lower())
+
+        upload_dir = os.path.join(current_app.config['UPLOAD_FOLDER'], 'folhas_pagamento')
+        os.makedirs(upload_dir, exist_ok=True)
+
+        cod_auth = folha.codigo_autenticacao or uuid.uuid4().hex[:12].upper()
+        safe_mes = "".join(c for c in mes_referencia if c.isalnum() or c in ('_', '-')).replace(" ", "_")
+        new_filename = f"Folha_Geral_Tercerizado_{safe_mes}_{cod_auth}.pdf"
+        new_filepath = os.path.join(upload_dir, new_filename)
+        old_filename = folha.arquivo_pdf
+        old_filepath = os.path.join(upload_dir, old_filename) if old_filename else None
+
+        folha.mes_referencia = mes_referencia
+        folha.data_emissao = datetime.utcnow()
+        folha.valor = valor_total
+        folha.arquivo_pdf = new_filename
+        folha.codigo_autenticacao = cod_auth
+        folha.qtd_motoristas = len(itens_dados)
+        folha.dados_json = json.dumps(itens_dados, ensure_ascii=False)
+
+        gerar_pdf_folha_pagamento_geral(itens_dados, folha, new_filepath)
+
+        if old_filepath and old_filepath != new_filepath and os.path.exists(old_filepath):
+            try:
+                os.remove(old_filepath)
+            except OSError:
+                pass
+
+        db.session.commit()
+        flash(f'Folha de Pagamento de {mes_referencia} atualizada com sucesso ({len(itens_dados)} motoristas)!', 'success')
+    except Exception as e:
+        db.session.rollback()
+        flash(f'Erro ao atualizar folha de pagamento: {e}', 'danger')
+
+    return redirect(url_for('transporte.motoristas_contratados', tab='folhas'))
 
 
 @transporte_bp.route('/motoristas-contratados/folha/<filename>')
@@ -952,10 +1215,14 @@ def download_folha_pagamento(filename):
                 current_app.logger.error(f"Erro ao recriar PDF da folha: {e}")
 
     if os.path.exists(filepath):
-        return send_from_directory(upload_dir, filename, as_attachment=False)
+        response = make_response(send_from_directory(upload_dir, filename, as_attachment=False))
+        response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+        response.headers['Pragma'] = 'no-cache'
+        response.headers['Expires'] = '0'
+        return response
     else:
         flash('Arquivo de folha de pagamento não encontrado e não pôde ser reconstruído.', 'danger')
-        return redirect(url_for('transporte.motoristas_contratados'))
+        return redirect(url_for('transporte.motoristas_contratados', tab='folhas'))
 
 
 @transporte_bp.route('/motoristas-contratados/folha/<int:id>/excluir', methods=['POST', 'GET'])
@@ -981,4 +1248,4 @@ def excluir_folha_pagamento(id):
         db.session.rollback()
         flash(f'Erro ao excluir folha de pagamento: {e}', 'danger')
 
-    return redirect(url_for('transporte.motoristas_contratados'))
+    return redirect(url_for('transporte.motoristas_contratados', tab='folhas'))

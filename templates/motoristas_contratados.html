@@ -349,9 +349,12 @@
                                     </td>
                                     <td class="text-center">
                                         <div class="btn-group btn-group-sm">
-                                            <a href="{{ url_for('transporte.download_folha_pagamento', filename=f.arquivo_pdf) }}" target="_blank" class="btn btn-primary" title="Visualizar / Baixar PDF">
+                                            <a href="{{ url_for('transporte.download_folha_pagamento', filename=f.arquivo_pdf, v=(f.data_emissao.strftime('%Y%m%d%H%M%S') if f.data_emissao else f.id)) }}" target="_blank" class="btn btn-primary" title="Visualizar / Baixar PDF">
                                                 <i class="bi bi-download me-1"></i> Abrir PDF
                                             </a>
+                                            <button type="button" class="btn btn-outline-secondary" title="Editar Folha de Pagamento" onclick="abrirModalEditarFolha({{ f.id }})">
+                                                <i class="bi bi-pencil-square me-1"></i> Editar
+                                            </button>
                                             <a href="{{ url_for('transporte.excluir_folha_pagamento', id=f.id) }}" class="btn btn-outline-danger" title="Excluir Arquivo" onclick="return confirm('Deseja excluir este arquivo de folha de pagamento?');">
                                                 <i class="bi bi-trash"></i>
                                             </a>
@@ -543,6 +546,11 @@
                             </div>
                         </div>
 
+                        <div class="input-group input-group-sm mb-2">
+                            <span class="input-group-text bg-white border-end-0"><i class="bi bi-search text-muted"></i></span>
+                            <input type="text" id="buscaMotoristaNovaFolha" class="form-control border-start-0" placeholder="Filtrar motorista por nome, rota ou placa..." oninput="filtrarMotoristasNovaFolha()">
+                        </div>
+
                         <div class="table-responsive border rounded" style="max-height: 300px; overflow-y: auto;">
                             <table class="table table-sm table-hover align-middle mb-0" id="tabelaFolhaMotoristas">
                                 <thead class="table-light sticky-top">
@@ -554,12 +562,15 @@
                                 </thead>
                                 <tbody>
                                     {% for m in motoristas %}
-                                    <tr>
+                                    <tr class="linha-nova-folha" data-busca="{{ (m.nome ~ ' ' ~ m.cpf ~ ' ' ~ m.rota ~ ' ' ~ m.veiculo_placa)|lower }}">
                                         <td class="text-center">
-                                            <input type="checkbox" name="motoristas_selecionados" value="{{ m.id }}" class="form-check-input chk-motorista-folha" id="chk_mot_{{ m.id }}" checked>
+                                            <input type="checkbox" name="motoristas_selecionados" value="{{ m.id }}" class="form-check-input chk-motorista-folha" id="chk_mot_{{ m.id }}" {% if m.ativo %}checked{% endif %}>
                                         </td>
                                         <td>
-                                            <label for="chk_mot_{{ m.id }}" class="mb-0 fw-bold d-block text-dark cursor-pointer">{{ m.nome }}</label>
+                                            <label for="chk_mot_{{ m.id }}" class="mb-0 fw-bold d-block text-dark cursor-pointer">
+                                                {{ m.nome }}
+                                                {% if not m.ativo %}<span class="badge bg-danger-subtle text-danger ms-1">Inativo</span>{% endif %}
+                                            </label>
                                             <small class="text-muted d-block">{{ m.rota }} | Placa: {{ m.veiculo_placa }}</small>
                                             <div class="input-group input-group-sm mt-1">
                                                 <span class="input-group-text bg-danger bg-opacity-10 text-danger border-danger-subtle" title="Observação na folha (sairá em negrito e vermelho no PDF)">
@@ -586,7 +597,7 @@
                     </div>
 
                     <div class="alert alert-success py-2 px-3 mb-0 small d-flex justify-content-between align-items-center bg-success bg-opacity-10 border-0 text-success">
-                        <span><i class="bi bi-check-circle-fill me-1"></i> <strong id="lblTotalSelecionados">{{ motoristas|length }}</strong> motorista(s) selecionado(s)</span>
+                        <span><i class="bi bi-check-circle-fill me-1"></i> <strong id="lblTotalSelecionados">{{ total_ativos }}</strong> motorista(s) selecionado(s)</span>
                         <span class="fs-6 fw-bold text-success">Total: R$ <span id="lblValorTotalFolha">{{ "%.2f"|format(folha_mensal_total)|replace(".", ",") }}</span></span>
                     </div>
                 </div>
@@ -599,7 +610,149 @@
     </div>
 </div>
 
+<!-- MODAL EDITAR FOLHA DE PAGAMENTO GERADA -->
+<div class="modal fade" id="modalEditarFolha" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content border-0 shadow-lg">
+            <div class="modal-header bg-primary text-white">
+                <h5 class="modal-title fw-bold d-flex align-items-center gap-2">
+                    <i class="bi bi-pencil-square"></i>
+                    <span>Editar Folha de Pagamento</span>
+                    <span class="badge bg-white text-primary fs-6" id="editFolhaCodAuth"></span>
+                </h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <form method="POST" id="formEditarFolha">
+                <input type="hidden" name="itens_json" id="edit_itens_json">
+                <div class="modal-body p-4">
+                    <div id="editFolhaLoading" class="text-center py-5">
+                        <div class="spinner-border text-primary" role="status"></div>
+                        <p class="text-muted mt-2 mb-0">Carregando dados da folha de pagamento...</p>
+                    </div>
+
+                    <div id="editFolhaErro" class="alert alert-danger d-none mb-0"></div>
+
+                    <div id="editFolhaConteudo" class="d-none">
+                        <div class="row g-3 mb-3 align-items-end">
+                            <div class="col-md-7">
+                                <label class="form-label fw-semibold">Mês de Referência <span class="text-danger">*</span></label>
+                                <input type="text" name="mes_referencia" id="edit_mes_referencia" class="form-control form-control-lg" placeholder="Ex: Agosto / 2026" required>
+                            </div>
+                            <div class="col-md-5 text-md-end">
+                                <small class="text-muted d-block mb-1" id="editFolhaDataEmissao"></small>
+                                <button type="button" class="btn btn-sm btn-outline-primary" id="btnSyncCadastroFolha" onclick="sincronizarCadastroEditarFolha()" title="Atualiza nome, CPF, rota, veículo e dados bancários com o cadastro atual sem alterar os valores e observações da folha">
+                                    <i class="bi bi-arrow-repeat me-1"></i> Sincronizar Dados Cadastrais
+                                </button>
+                            </div>
+                        </div>
+
+                        <div id="editBannerSync" class="alert alert-info py-2 px-3 small d-none align-items-center justify-content-between gap-2 flex-wrap mb-3">
+                            <span>
+                                <i class="bi bi-info-circle-fill me-1"></i>
+                                Alguns motoristas tiveram dados cadastrais (rota, veículo ou conta bancária) alterados após a emissão desta folha.
+                            </span>
+                            <button type="button" class="btn btn-sm btn-primary py-0" onclick="sincronizarCadastroEditarFolha()">
+                                <i class="bi bi-arrow-repeat me-1"></i> Atualizar com Cadastro Atual
+                            </button>
+                        </div>
+
+                        <div id="editSyncFeedback" class="alert alert-success py-2 px-3 small d-none mb-3">
+                            <i class="bi bi-check-circle-fill me-1"></i> Dados cadastrais sincronizados! Os valores e observações desta folha foram preservados.
+                        </div>
+
+                        <div class="mb-3">
+                            <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 mb-2">
+                                <label class="form-label fw-bold mb-0 text-dark">
+                                    <i class="bi bi-people-fill me-1 text-primary"></i> Motoristas, Valores e Observações da Folha
+                                </label>
+                                <div class="d-flex align-items-center gap-2 flex-wrap">
+                                    <div class="form-check form-switch mb-0 me-2">
+                                        <input class="form-check-input" type="checkbox" id="chkFiltroApenasIncluidos" onchange="aplicarFiltrosEditarFolha()">
+                                        <label class="form-check-label small fw-semibold" for="chkFiltroApenasIncluidos">Apenas incluídos</label>
+                                    </div>
+                                    <button type="button" class="btn btn-sm btn-outline-primary py-0" id="btnEditMarcarTodos">
+                                        <i class="bi bi-check-all"></i> Marcar Todos
+                                    </button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary py-0" id="btnEditDesmarcarTodos">
+                                        <i class="bi bi-x-lg"></i> Desmarcar Todos
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="input-group input-group-sm mb-2">
+                                <span class="input-group-text bg-white border-end-0"><i class="bi bi-search text-muted"></i></span>
+                                <input type="text" id="editBuscaMotorista" class="form-control border-start-0" placeholder="Buscar motorista por nome, CPF, rota ou placa..." oninput="aplicarFiltrosEditarFolha()">
+                            </div>
+
+                            <div class="table-responsive border rounded" style="max-height: 380px; overflow-y: auto;">
+                                <table class="table table-sm table-hover align-middle mb-0" id="tabelaEditarFolhaMotoristas">
+                                    <thead class="table-light sticky-top">
+                                        <tr>
+                                            <th style="width: 48px;" class="text-center">Incluir</th>
+                                            <th>Motorista / Rota / Dados da Linha</th>
+                                            <th style="width: 180px;" class="text-end">Valor nesta Folha (R$)</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="tbodyEditarFolha"></tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <div class="alert alert-primary py-2 px-3 mb-0 small d-flex justify-content-between align-items-center bg-primary bg-opacity-10 border-0 text-primary">
+                            <span><i class="bi bi-check-circle-fill me-1"></i> <strong id="editLblTotalSelecionados">0</strong> motorista(s) selecionado(s)</span>
+                            <span class="fs-6 fw-bold text-primary">Total: R$ <span id="editLblValorTotalFolha">0,00</span></span>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer bg-light">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                    <button type="submit" class="btn btn-primary fw-bold" id="btnSalvarEdicaoFolha">
+                        <i class="bi bi-check-circle-fill me-1"></i> Salvar Alterações e Atualizar PDF
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
 <script>
+    const URL_DADOS_FOLHA_TEMPLATE = "{{ url_for('transporte.obter_dados_folha_pagamento', id=0) }}";
+    const URL_EDITAR_FOLHA_TEMPLATE = "{{ url_for('transporte.editar_folha_pagamento', id=0) }}";
+    let linhasEditFolha = [];
+
+    function escapeHtml(str) {
+        return String(str === null || str === undefined ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function parseValorMoedaBR(str) {
+        if (str === null || str === undefined) return 0;
+        let s = String(str).trim();
+        if (!s) return 0;
+        if (s.indexOf(',') !== -1) {
+            s = s.replace(/\./g, '').replace(',', '.');
+        }
+        const n = parseFloat(s);
+        return isNaN(n) || n < 0 ? 0 : n;
+    }
+
+    function formatarMoedaInput(val) {
+        const n = parseFloat(val);
+        return (isNaN(n) ? 0 : n).toFixed(2).replace('.', ',');
+    }
+
+    function filtrarMotoristasNovaFolha() {
+        const termo = (document.getElementById('buscaMotoristaNovaFolha')?.value || '').trim().toLowerCase();
+        document.querySelectorAll('#tabelaFolhaMotoristas tbody tr.linha-nova-folha').forEach(function(tr) {
+            const texto = tr.getAttribute('data-busca') || '';
+            tr.style.display = (!termo || texto.indexOf(termo) !== -1) ? '' : 'none';
+        });
+    }
+
     function recalcularTotalFolhaModal() {
         let total = 0.0;
         let count = 0;
@@ -611,9 +764,7 @@
                 count++;
                 if (valInput) {
                     valInput.disabled = false;
-                    let valStr = valInput.value.replace(/\./g, '').replace(',', '.');
-                    let val = parseFloat(valStr) || 0;
-                    total += val;
+                    total += parseValorMoedaBR(valInput.value);
                 }
                 if (obsInput) {
                     obsInput.disabled = false;
@@ -635,12 +786,349 @@
         if (lblTotal) lblTotal.innerText = total.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
 
+    function linhaTemDiferencaCadastro(linha) {
+        if (!linha.cadastro_atual) return false;
+        const campos = ['nome', 'cpf', 'rota', 'banco', 'agencia', 'conta', 'tipo_conta', 'veiculo', 'veiculo_placa'];
+        return campos.some(function(c) {
+            return String(linha[c] || '').trim() !== String(linha.cadastro_atual[c] || '').trim();
+        });
+    }
+
+    function abrirModalEditarFolha(folhaId) {
+        const modalEl = document.getElementById('modalEditarFolha');
+        const loadingEl = document.getElementById('editFolhaLoading');
+        const erroEl = document.getElementById('editFolhaErro');
+        const conteudoEl = document.getElementById('editFolhaConteudo');
+        const formEl = document.getElementById('formEditarFolha');
+        const btnSalvar = document.getElementById('btnSalvarEdicaoFolha');
+
+        loadingEl.classList.remove('d-none');
+        erroEl.classList.add('d-none');
+        erroEl.textContent = '';
+        conteudoEl.classList.add('d-none');
+        document.getElementById('editSyncFeedback').classList.add('d-none');
+        document.getElementById('editBannerSync').classList.add('d-none');
+        document.getElementById('editBannerSync').classList.remove('d-flex');
+        document.getElementById('editFolhaCodAuth').textContent = '';
+        document.getElementById('editBuscaMotorista').value = '';
+        document.getElementById('chkFiltroApenasIncluidos').checked = false;
+        btnSalvar.disabled = true;
+
+        formEl.action = URL_EDITAR_FOLHA_TEMPLATE.replace('/0/editar', '/' + folhaId + '/editar');
+
+        const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+        modal.show();
+
+        const dadosUrl = URL_DADOS_FOLHA_TEMPLATE.replace('/0/dados', '/' + folhaId + '/dados');
+        fetch(dadosUrl, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+            .then(function(resp) {
+                if (!resp.ok) throw new Error('Falha ao carregar os dados da folha (HTTP ' + resp.status + ').');
+                return resp.json();
+            })
+            .then(function(data) {
+                linhasEditFolha = Array.isArray(data.linhas) ? data.linhas : [];
+                document.getElementById('editFolhaCodAuth').textContent = data.codigo_autenticacao || ('AUT-' + data.id);
+                document.getElementById('edit_mes_referencia').value = data.mes_referencia || '';
+                document.getElementById('editFolhaDataEmissao').textContent = data.data_emissao ? ('Última emissão: ' + data.data_emissao) : '';
+
+                const bannerSync = document.getElementById('editBannerSync');
+                if (data.tem_diferenca_cadastro) {
+                    bannerSync.classList.remove('d-none');
+                    bannerSync.classList.add('d-flex');
+                }
+
+                renderizarTabelaEditarFolha();
+                loadingEl.classList.add('d-none');
+                conteudoEl.classList.remove('d-none');
+                btnSalvar.disabled = false;
+            })
+            .catch(function(err) {
+                loadingEl.classList.add('d-none');
+                erroEl.textContent = err.message || 'Erro ao carregar dados da folha de pagamento.';
+                erroEl.classList.remove('d-none');
+            });
+    }
+
+    function renderizarTabelaEditarFolha() {
+        const tbody = document.getElementById('tbodyEditarFolha');
+        if (!tbody) return;
+
+        if (!linhasEditFolha.length) {
+            tbody.innerHTML = '<tr><td colspan="3" class="text-center text-muted py-4">Nenhum motorista disponível para esta folha.</td></tr>';
+            recalcularTotalEditarFolha();
+            return;
+        }
+
+        const tiposConta = [
+            'Conta Corrente',
+            'Conta Poupança',
+            'Conta Salário',
+            'Chave PIX (CPF)',
+            'Chave PIX (Telefone)',
+            'Chave PIX (E-mail)'
+        ];
+
+        const htmlRows = linhasEditFolha.map(function(linha, idx) {
+            const checkedAttr = linha.selecionado ? 'checked' : '';
+            const disabledAttr = linha.selecionado ? '' : 'disabled';
+            const badges = [];
+            if (linha.removido) {
+                badges.push('<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle ms-1">Removido do cadastro</span>');
+            } else if (!linha.ativo) {
+                badges.push('<span class="badge bg-danger-subtle text-danger ms-1">Inativo</span>');
+            }
+            if (linha.selecionado && linhaTemDiferencaCadastro(linha)) {
+                badges.push('<span class="badge bg-info-subtle text-info-emphasis ms-1" title="Os dados salvos nesta folha diferem do cadastro atual">Dados alterados no cadastro</span>');
+            }
+
+            let opcoesTipoConta = tiposConta.map(function(t) {
+                const sel = (linha.tipo_conta || '') === t ? 'selected' : '';
+                return '<option value="' + escapeHtml(t) + '" ' + sel + '>' + escapeHtml(t) + '</option>';
+            }).join('');
+            if (linha.tipo_conta && tiposConta.indexOf(linha.tipo_conta) === -1) {
+                opcoesTipoConta = '<option value="' + escapeHtml(linha.tipo_conta) + '" selected>' + escapeHtml(linha.tipo_conta) + '</option>' + opcoesTipoConta;
+            }
+
+            const resumoLinha = [
+                linha.rota || 'Sem rota',
+                'Placa: ' + (linha.veiculo_placa || '-'),
+                'Ag: ' + (linha.agencia || '-') + ' | Conta: ' + (linha.conta || '-') + (linha.tipo_conta ? ' (' + linha.tipo_conta + ')' : '')
+            ].join(' | ');
+
+            const buscaAttr = escapeHtml(
+                ((linha.nome || '') + ' ' + (linha.cpf || '') + ' ' + (linha.rota || '') + ' ' + (linha.veiculo_placa || '')).toLowerCase()
+            );
+
+            return `
+                <tr class="linha-edit-folha ${linha.selecionado ? '' : 'table-light'}" data-idx="${idx}" data-busca="${buscaAttr}">
+                    <td class="text-center align-top pt-2">
+                        <input type="checkbox" class="form-check-input chk-edit-motorista" id="edit_chk_${idx}" data-idx="${idx}" ${checkedAttr}>
+                    </td>
+                    <td>
+                        <div class="d-flex justify-content-between align-items-start gap-2">
+                            <div>
+                                <label for="edit_chk_${idx}" class="mb-0 fw-bold text-dark cursor-pointer edit-resumo-nome">${escapeHtml(linha.nome)}</label>
+                                ${badges.join('')}
+                                <small class="text-muted d-block edit-resumo-sub">${escapeHtml(resumoLinha)}</small>
+                            </div>
+                            <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 flex-shrink-0 btn-toggle-extras" onclick="toggleDadosExtrasLinha(${idx})" title="Editar nome, CPF, rota, veículo ou dados bancários desta linha na folha">
+                                <i class="bi bi-sliders"></i> Dados
+                            </button>
+                        </div>
+
+                        <div class="input-group input-group-sm mt-1">
+                            <span class="input-group-text bg-danger bg-opacity-10 text-danger border-danger-subtle" title="Observação na folha (sairá em negrito e vermelho no PDF)">
+                                <i class="bi bi-chat-left-text-fill"></i>
+                            </span>
+                            <input type="text" class="form-control form-control-sm border-danger-subtle edit-obs-input fw-bold text-danger" data-idx="${idx}" value="${escapeHtml(linha.observacao || '')}" placeholder="Observação na folha (negrito e vermelho no PDF)..." ${disabledAttr}>
+                        </div>
+
+                        <div id="edit_extras_${idx}" class="d-none mt-2 p-2 bg-light border rounded">
+                            <div class="row g-2">
+                                <div class="col-md-6">
+                                    <label class="form-label small fw-semibold mb-0">Nome</label>
+                                    <input type="text" class="form-control form-control-sm edit-campo-extra" data-idx="${idx}" data-campo="nome" value="${escapeHtml(linha.nome || '')}">
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label small fw-semibold mb-0">CPF</label>
+                                    <input type="text" class="form-control form-control-sm edit-campo-extra" data-idx="${idx}" data-campo="cpf" value="${escapeHtml(linha.cpf || '')}" maxlength="14" oninput="aplicarMascaraCPF(this)">
+                                </div>
+                                <div class="col-md-12">
+                                    <label class="form-label small fw-semibold mb-0">Rota</label>
+                                    <input type="text" class="form-control form-control-sm edit-campo-extra" data-idx="${idx}" data-campo="rota" value="${escapeHtml(linha.rota || '')}">
+                                </div>
+                                <div class="col-md-7">
+                                    <label class="form-label small fw-semibold mb-0">Veículo</label>
+                                    <input type="text" class="form-control form-control-sm edit-campo-extra" data-idx="${idx}" data-campo="veiculo" value="${escapeHtml(linha.veiculo || '')}">
+                                </div>
+                                <div class="col-md-5">
+                                    <label class="form-label small fw-semibold mb-0">Placa</label>
+                                    <input type="text" class="form-control form-control-sm text-uppercase edit-campo-extra" data-idx="${idx}" data-campo="veiculo_placa" value="${escapeHtml(linha.veiculo_placa || '')}">
+                                </div>
+                                <div class="col-md-4">
+                                    <label class="form-label small fw-semibold mb-0">Banco</label>
+                                    <input type="text" class="form-control form-control-sm edit-campo-extra" data-idx="${idx}" data-campo="banco" value="${escapeHtml(linha.banco || '')}">
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label small fw-semibold mb-0">Agência</label>
+                                    <input type="text" class="form-control form-control-sm edit-campo-extra" data-idx="${idx}" data-campo="agencia" value="${escapeHtml(linha.agencia || '')}">
+                                </div>
+                                <div class="col-md-3">
+                                    <label class="form-label small fw-semibold mb-0">Conta</label>
+                                    <input type="text" class="form-control form-control-sm edit-campo-extra" data-idx="${idx}" data-campo="conta" value="${escapeHtml(linha.conta || '')}">
+                                </div>
+                                <div class="col-md-3">
+                                    <label class="form-label small fw-semibold mb-0">Tipo Conta</label>
+                                    <select class="form-select form-select-sm edit-campo-extra" data-idx="${idx}" data-campo="tipo_conta">
+                                        ${opcoesTipoConta}
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+                    </td>
+                    <td class="align-top pt-2">
+                        <div class="input-group input-group-sm">
+                            <span class="input-group-text bg-light">R$</span>
+                            <input type="text" class="form-control form-control-sm text-end edit-valor-input" data-idx="${idx}" value="${formatarMoedaInput(linha.valor)}" ${disabledAttr}>
+                        </div>
+                    </td>
+                </tr>
+            `;
+        });
+
+        tbody.innerHTML = htmlRows.join('');
+
+        tbody.querySelectorAll('.chk-edit-motorista').forEach(function(chk) {
+            chk.addEventListener('change', function() {
+                const idx = parseInt(this.getAttribute('data-idx'), 10);
+                if (!isNaN(idx) && linhasEditFolha[idx]) {
+                    linhasEditFolha[idx].selecionado = this.checked;
+                }
+                recalcularTotalEditarFolha();
+                aplicarFiltrosEditarFolha();
+            });
+        });
+
+        tbody.querySelectorAll('.edit-valor-input').forEach(function(inp) {
+            inp.addEventListener('input', function() {
+                const idx = parseInt(this.getAttribute('data-idx'), 10);
+                if (!isNaN(idx) && linhasEditFolha[idx]) {
+                    linhasEditFolha[idx].valor = parseValorMoedaBR(this.value);
+                }
+                recalcularTotalEditarFolha();
+            });
+        });
+
+        tbody.querySelectorAll('.edit-obs-input').forEach(function(inp) {
+            inp.addEventListener('input', function() {
+                const idx = parseInt(this.getAttribute('data-idx'), 10);
+                if (!isNaN(idx) && linhasEditFolha[idx]) {
+                    linhasEditFolha[idx].observacao = this.value;
+                }
+            });
+        });
+
+        tbody.querySelectorAll('.edit-campo-extra').forEach(function(inp) {
+            const eventName = inp.tagName === 'SELECT' ? 'change' : 'input';
+            inp.addEventListener(eventName, function() {
+                const idx = parseInt(this.getAttribute('data-idx'), 10);
+                const campo = this.getAttribute('data-campo');
+                if (!isNaN(idx) && linhasEditFolha[idx] && campo) {
+                    linhasEditFolha[idx][campo] = this.value;
+                    atualizarResumoLinhaEdit(idx);
+                }
+            });
+        });
+
+        recalcularTotalEditarFolha();
+        aplicarFiltrosEditarFolha();
+    }
+
+    function atualizarResumoLinhaEdit(idx) {
+        const linha = linhasEditFolha[idx];
+        const tr = document.querySelector('#tbodyEditarFolha tr[data-idx="' + idx + '"]');
+        if (!linha || !tr) return;
+        const nomeEl = tr.querySelector('.edit-resumo-nome');
+        const subEl = tr.querySelector('.edit-resumo-sub');
+        if (nomeEl) nomeEl.textContent = linha.nome || '';
+        if (subEl) {
+            subEl.textContent = [
+                linha.rota || 'Sem rota',
+                'Placa: ' + (linha.veiculo_placa || '-'),
+                'Ag: ' + (linha.agencia || '-') + ' | Conta: ' + (linha.conta || '-') + (linha.tipo_conta ? ' (' + linha.tipo_conta + ')' : '')
+            ].join(' | ');
+        }
+        tr.setAttribute('data-busca', ((linha.nome || '') + ' ' + (linha.cpf || '') + ' ' + (linha.rota || '') + ' ' + (linha.veiculo_placa || '')).toLowerCase());
+    }
+
+    function toggleDadosExtrasLinha(idx) {
+        const panel = document.getElementById('edit_extras_' + idx);
+        if (panel) {
+            panel.classList.toggle('d-none');
+        }
+    }
+
+    function sincronizarCadastroEditarFolha() {
+        const campos = ['nome', 'cpf', 'rota', 'banco', 'agencia', 'conta', 'tipo_conta', 'veiculo', 'veiculo_placa'];
+        linhasEditFolha.forEach(function(linha) {
+            if (linha.cadastro_atual) {
+                campos.forEach(function(c) {
+                    linha[c] = linha.cadastro_atual[c] || '';
+                });
+            }
+        });
+        renderizarTabelaEditarFolha();
+        const bannerSync = document.getElementById('editBannerSync');
+        if (bannerSync) {
+            bannerSync.classList.add('d-none');
+            bannerSync.classList.remove('d-flex');
+        }
+        const feedback = document.getElementById('editSyncFeedback');
+        if (feedback) {
+            feedback.classList.remove('d-none');
+        }
+    }
+
+    function aplicarFiltrosEditarFolha() {
+        const termo = (document.getElementById('editBuscaMotorista')?.value || '').trim().toLowerCase();
+        const apenasIncluidos = !!document.getElementById('chkFiltroApenasIncluidos')?.checked;
+
+        document.querySelectorAll('#tbodyEditarFolha tr.linha-edit-folha').forEach(function(tr) {
+            const idx = parseInt(tr.getAttribute('data-idx'), 10);
+            const linha = linhasEditFolha[idx];
+            const texto = tr.getAttribute('data-busca') || '';
+            const matchBusca = !termo || texto.indexOf(termo) !== -1;
+            const matchIncluido = !apenasIncluidos || (linha && linha.selecionado);
+            tr.style.display = (matchBusca && matchIncluido) ? '' : 'none';
+        });
+    }
+
+    function recalcularTotalEditarFolha() {
+        let total = 0.0;
+        let count = 0;
+
+        document.querySelectorAll('#tbodyEditarFolha tr.linha-edit-folha').forEach(function(tr) {
+            const chk = tr.querySelector('.chk-edit-motorista');
+            const valInput = tr.querySelector('.edit-valor-input');
+            const obsInput = tr.querySelector('.edit-obs-input');
+
+            if (chk && chk.checked) {
+                count++;
+                tr.classList.remove('table-light');
+                if (valInput) {
+                    valInput.disabled = false;
+                    total += parseValorMoedaBR(valInput.value);
+                }
+                if (obsInput) obsInput.disabled = false;
+            } else {
+                tr.classList.add('table-light');
+                if (valInput) valInput.disabled = true;
+                if (obsInput) obsInput.disabled = true;
+            }
+        });
+
+        const lblCount = document.getElementById('editLblTotalSelecionados');
+        if (lblCount) lblCount.innerText = count;
+
+        const lblTotal = document.getElementById('editLblValorTotalFolha');
+        if (lblTotal) lblTotal.innerText = total.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
     document.addEventListener("DOMContentLoaded", function() {
         const meses = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
         const d = new Date();
         const mesAtual = meses[d.getMonth()] + " / " + d.getFullYear();
         const inputMes = document.getElementById("input_mes_referencia");
         if (inputMes) inputMes.value = mesAtual;
+
+        // Ativar aba de folhas quando retornar de gerar/editar/excluir folha
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('tab') === 'folhas') {
+            const tabFolhasBtn = document.getElementById('tab-folhas-btn');
+            if (tabFolhasBtn && window.bootstrap && bootstrap.Tab) {
+                new bootstrap.Tab(tabFolhasBtn).show();
+            }
+        }
 
         document.querySelectorAll('.chk-motorista-folha').forEach(function(chk) {
             chk.addEventListener('change', recalcularTotalFolhaModal);
@@ -650,10 +1138,17 @@
             inp.addEventListener('input', recalcularTotalFolhaModal);
         });
 
+        recalcularTotalFolhaModal();
+
         const btnMarcar = document.getElementById('btnMarcarTodos');
         if (btnMarcar) {
             btnMarcar.addEventListener('click', function() {
-                document.querySelectorAll('.chk-motorista-folha').forEach(function(chk) { chk.checked = true; });
+                document.querySelectorAll('#tabelaFolhaMotoristas tbody tr.linha-nova-folha').forEach(function(tr) {
+                    if (tr.style.display !== 'none') {
+                        const chk = tr.querySelector('.chk-motorista-folha');
+                        if (chk) chk.checked = true;
+                    }
+                });
                 recalcularTotalFolhaModal();
             });
         }
@@ -661,8 +1156,82 @@
         const btnDesmarcar = document.getElementById('btnDesmarcarTodos');
         if (btnDesmarcar) {
             btnDesmarcar.addEventListener('click', function() {
-                document.querySelectorAll('.chk-motorista-folha').forEach(function(chk) { chk.checked = false; });
+                document.querySelectorAll('#tabelaFolhaMotoristas tbody tr.linha-nova-folha').forEach(function(tr) {
+                    if (tr.style.display !== 'none') {
+                        const chk = tr.querySelector('.chk-motorista-folha');
+                        if (chk) chk.checked = false;
+                    }
+                });
                 recalcularTotalFolhaModal();
+            });
+        }
+
+        const btnEditMarcar = document.getElementById('btnEditMarcarTodos');
+        if (btnEditMarcar) {
+            btnEditMarcar.addEventListener('click', function() {
+                document.querySelectorAll('#tbodyEditarFolha tr.linha-edit-folha').forEach(function(tr) {
+                    if (tr.style.display !== 'none') {
+                        const idx = parseInt(tr.getAttribute('data-idx'), 10);
+                        const chk = tr.querySelector('.chk-edit-motorista');
+                        if (chk) chk.checked = true;
+                        if (!isNaN(idx) && linhasEditFolha[idx]) linhasEditFolha[idx].selecionado = true;
+                    }
+                });
+                recalcularTotalEditarFolha();
+            });
+        }
+
+        const btnEditDesmarcar = document.getElementById('btnEditDesmarcarTodos');
+        if (btnEditDesmarcar) {
+            btnEditDesmarcar.addEventListener('click', function() {
+                document.querySelectorAll('#tbodyEditarFolha tr.linha-edit-folha').forEach(function(tr) {
+                    if (tr.style.display !== 'none') {
+                        const idx = parseInt(tr.getAttribute('data-idx'), 10);
+                        const chk = tr.querySelector('.chk-edit-motorista');
+                        if (chk) chk.checked = false;
+                        if (!isNaN(idx) && linhasEditFolha[idx]) linhasEditFolha[idx].selecionado = false;
+                    }
+                });
+                recalcularTotalEditarFolha();
+                aplicarFiltrosEditarFolha();
+            });
+        }
+
+        const formEditarFolha = document.getElementById('formEditarFolha');
+        if (formEditarFolha) {
+            formEditarFolha.addEventListener('submit', function(e) {
+                const selecionados = [];
+                document.querySelectorAll('#tbodyEditarFolha tr.linha-edit-folha').forEach(function(tr) {
+                    const idx = parseInt(tr.getAttribute('data-idx'), 10);
+                    const chk = tr.querySelector('.chk-edit-motorista');
+                    if (chk && chk.checked && !isNaN(idx) && linhasEditFolha[idx]) {
+                        const linha = linhasEditFolha[idx];
+                        const valInput = tr.querySelector('.edit-valor-input');
+                        const obsInput = tr.querySelector('.edit-obs-input');
+                        selecionados.push({
+                            id: linha.id,
+                            nome: linha.nome || '',
+                            cpf: linha.cpf || '',
+                            rota: linha.rota || '',
+                            banco: linha.banco || '',
+                            agencia: linha.agencia || '',
+                            conta: linha.conta || '',
+                            tipo_conta: linha.tipo_conta || '',
+                            veiculo: linha.veiculo || '',
+                            veiculo_placa: linha.veiculo_placa || '',
+                            valor: valInput ? parseValorMoedaBR(valInput.value) : (linha.valor || 0),
+                            observacao: obsInput ? obsInput.value.trim() : (linha.observacao || '')
+                        });
+                    }
+                });
+
+                if (selecionados.length === 0) {
+                    e.preventDefault();
+                    alert('Selecione pelo menos um motorista para salvar a folha de pagamento.');
+                    return;
+                }
+
+                document.getElementById('edit_itens_json').value = JSON.stringify(selecionados);
             });
         }
     });
